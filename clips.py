@@ -325,7 +325,7 @@ def is_short(run, vid, seconds):
 
 def yt_feeds(run, channels):
     """Ленты каналов через run.yt_feed (watcher.py): повторы при 503, кэш на прогон — 17 из 19 каналов модуля
-    уже скачал основной модуль YouTube, их сбой он же и посчитал (youtube_rss); здесь — только новые."""
+    уже скачал основной модуль YouTube; RSS молчит — запасной путь через API там же."""
     cached = set(run._feeds)
 
     def one(ch):
@@ -334,8 +334,8 @@ def yt_feeds(run, channels):
     with ThreadPoolExecutor(max_workers=4) as ex:
         res = list(ex.map(one, channels))
     fails = [f"{ch['name']} ({err})" for ch, e, err in res if e is None and ch["id"] not in cached]
-    if fails:
-        run.error("clips_youtube", f"{len(fails)} каналов не ответили и после повторов: {', '.join(fails[:5])}")
+    if fails:   # в дайджест — серия по каждому каналу (yt_feed в watcher.py), не эта сводка
+        print(f"[warn] clips_youtube: {len(fails)} каналов без ленты: {', '.join(fails[:5])}")
     return res
 
 

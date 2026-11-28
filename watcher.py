@@ -122,11 +122,15 @@ class Run:
         st.setdefault("seen", {})
         st.setdefault("digest", {})
         st.setdefault("outbox", [])
-        st.setdefault("errors", {})
+        st.pop("errors", None)    # до 28.11: счётчик «прогонов со сбоем» за день — заменён сериями (fails / fail_log)
+        st.setdefault("fails", {})
+        st.setdefault("fail_log", {})
         st.setdefault("runs", 0)
         if "sent" not in st:
             st["sent"] = seed_sent(st)
-        self._err_counted = set()  # источник со сбоем считается в дайджесте один раз за прогон
+        self._failed = {}          # ключ сбоя (источник или «yt:<канал>») -> (название, причина) — за этот прогон
+        self._touched = set()      # ключи, к которым в этом прогоне обращались (не упал — серия сбоев кончилась)
+        self._quota_lock = threading.Lock()
         self._feeds = {}           # RSS каналов YouTube за этот прогон: общий для основного модуля и clips.py
         self._feed_lock = threading.Lock()
         self._feed_hard_fails = 0  # каналов, не ответивших и после повторов (много — YouTube лежит, не ждём)
@@ -199,20 +203,19 @@ class Run:
         d = self.state["digest"]
         d[f"{section}|{key}"] = {"sec": section, "text": line, "url": url, "score": score, "ts": self.ts, **extra}
 
-    def error(self, source, msg):
-        """В лог — каждый сбой; в счётчик дайджеста — источник один раз за прогон («×N» = N прогонов со сбоем)."""
+    def error(self, source, msg, key=None, name=None):
+        """В лог — каждый сбой. В дайджест — только серия: ключ (источник или канал YouTube) падал
+        ≥ FAIL_MIN_STREAK прогонов подряд (update_fail_streaks); разовые 503 / таймауты не показываем."""
         print(f"[warn] {source}: {msg}")
-        if source in self._err_counted:
-            return
-        self._err_counted.add(source)
-        day = rome_time(self.t).strftime("%Y-%m-%d")
-        errs = self.state["errors"].setdefault(day, {})
-        errs[source] = errs.get(source, 0) + 1
+        key = key or source
+        self._touched.add(key)
+        self._failed.setdefault(key, (name or source, fail_reason(msg)))
 
     def get(self, source, url, **kw):
         """GET без утечки ключей в лог: при ошибке печатаем только хост и путь."""
         kw.setdefault("timeout", 20)
         safe = url.split("?")[0]
+        self._touched.add(source)
         for attempt in range(2):
             try:
                 r = self.http.get(url, **kw)
@@ -508,28 +511,78 @@ def check_reddit(run):
 
 
 # ---------------------------------------------------------------- YouTube
+def quota_take(run, cost, reserve=0):
+    """Списать единицы дневной квоты YouTube (сутки — по Тихоокеанскому времени). reserve — сколько единиц под
+    потолком не трогать (запасной путь RSS не должен съесть квоту свежих просмотров). Потоки — под замком."""
+    with run._quota_lock:
+        q = run.state.setdefault("yt", {}).setdefault("quota", {})
+        day = pacific_day(run.t)
+        if q.get("day") != day:
+            q.clear()
+            q.update(day=day, used=0)
+        if q["used"] + cost > run.th["youtube_daily_quota_cap"] - reserve:
+            return False
+        q["used"] += cost
+        return True
+
+
 def yt_api(run, endpoint, params, cost):
     key = os.environ.get("YT_API_KEY")
     if not key:
         return None
-    q = run.state.setdefault("yt", {}).setdefault("quota", {})
-    day = pacific_day(run.t)
-    if q.get("day") != day:
-        q.clear()
-        q.update(day=day, used=0)
-    if q["used"] + cost > run.th["youtube_daily_quota_cap"]:
+    if not quota_take(run, cost):
         run.error("youtube", f"дневной лимит квоты {run.th['youtube_daily_quota_cap']} исчерпан")
         return None
-    q["used"] += cost
     r = run.get("youtube", f"https://www.googleapis.com/youtube/v3/{endpoint}", params={**params, "key": key})
     return r.json() if r is not None else None
 
 
-def yt_feed(run, ch):
+# Запасной путь, когда RSS YouTube не отвечает: playlistItems по плейлисту загрузок UU… (1 единица квоты на канал).
+# 27.11 04:25–07:55 и 28.11 05:38–07:58 UTC RSS отдавал раннеру GitHub 503 на 20–85 из 85 каналов прогон за
+# прогоном (локально в те же дни — 200): повторы по 2–8 с не помогали, новые ролики приходили с опозданием до 3,5 ч.
+FEED_API_EVERY = 1150    # с: один канал через API не чаще чем через прогон (~20 мин); официальный GGG — каждый прогон
+FEED_API_FRESH = 1500    # с: лента через API моложе этого — канал не «упал», хоть RSS и молчит
+FEED_API_RESERVE = 800   # единиц под потолком квоты оставляем videos.list (свежие просмотры, 🚀)
+FEED_API_SKIP_TITLES = {"Private video", "Deleted video"}
+
+
+def yt_feed_api(run, ch):
+    """Последние 15 роликов канала через Data API в виде записей feedparser. (entries, None) / (None, причина)."""
+    key = os.environ.get("YT_API_KEY")
+    cid = ch["id"]
+    if not key or not cid.startswith("UC"):
+        return None, "без API"
+    if not quota_take(run, 1, FEED_API_RESERVE):
+        return None, "квота на исходе"
+    try:
+        r = run.http.get("https://www.googleapis.com/youtube/v3/playlistItems", timeout=15,
+                         params={"part": "snippet,contentDetails", "playlistId": "UU" + cid[2:], "maxResults": 15,
+                                 "key": key})
+    except requests.RequestException as e:
+        return None, type(e).__name__
+    if r.status_code != 200:
+        return None, f"HTTP {r.status_code}"
+    entries = []
+    for it in r.json().get("items", []):
+        sn, cd = it.get("snippet", {}), it.get("contentDetails", {})
+        vid = cd.get("videoId") or sn.get("resourceId", {}).get("videoId")
+        pub = cd.get("videoPublishedAt") or sn.get("publishedAt")
+        if not vid or not pub or sn.get("title") in FEED_API_SKIP_TITLES:
+            continue
+        entries.append(feedparser.FeedParserDict(
+            id=f"yt:video:{vid}", yt_videoid=vid, title=sn.get("title", ""), summary=sn.get("description", ""),
+            link=f"https://www.youtube.com/watch?v={vid}", author=sn.get("channelTitle", ""),
+            published_parsed=time.strptime(pub[:19], "%Y-%m-%dT%H:%M:%S")))
+    return entries, None
+
+
+def yt_feed(run, ch, track=True):
     """RSS канала: (entries, None) или (None, "HTTP 503"/имя исключения).
     27.11 04:25–07:55 UTC RSS YouTube отдавал 503 почти на все каналы, а через секунды на тот же адрес — 200.
     Поэтому: до 4 попыток с паузой 2/5/8 с, через раз — та же лента по playlist_id=UU… (другой адрес, те же ролики).
     Если за прогон уже ≥ 5 каналов не ответили и после повторов — YouTube лежит, остальным одна попытка.
+    RSS так и не ответил — те же ролики через Data API (yt_feed_api), не чаще раза в ~20 мин на канал.
+    track — вести серию сбоев канала (ключ «yt:<id>»); False — для разовых запросов истории чужих каналов.
     Результат кэшируется на прогон: clips.py берёт те же ленты, а не качает второй раз."""
     cid = ch["id"]
     with run._feed_lock:
@@ -554,9 +607,31 @@ def yt_feed(run, ch):
             res = (None, type(e).__name__)
         if k + 1 < tries:
             time.sleep(2 + 3 * k)
-    with run._feed_lock:
-        if res[0] is None:
+    stale = False   # RSS молчит, но лента через API свежая (прошлый прогон) — не сбой
+    if res[0] is None:
+        with run._feed_lock:
             run._feed_hard_fails += 1
+        rss_err = res[1]
+        fb = run.state.setdefault("yt", {}).setdefault("feed_api", {})
+        last = fb.get(cid, 0)
+        if ch.get("official") or run.ts - last >= FEED_API_EVERY:
+            entries, api_err = yt_feed_api(run, ch)
+            if entries is not None:
+                fb[cid] = run.ts
+                res = (entries, None)
+                print(f"[info] youtube_rss: {ch['name']}: RSS {rss_err} — лента через API ({len(entries)} роликов)")
+            else:
+                res = (None, f"RSS {rss_err}, API: {api_err}")
+        else:
+            stale = run.ts - last < FEED_API_FRESH
+            res = (None, f"RSS {rss_err}, API был {(run.ts - last) // 60} мин назад")
+    if track:
+        key = "yt:" + cid
+        with run._feed_lock:
+            run._touched.add(key)
+            if res[0] is None and not stale:
+                run._failed.setdefault(key, (f"YouTube: {ch['name']}", fail_reason(res[1], channel=True)))
+    with run._feed_lock:
         run._feeds[cid] = res
     return res
 
@@ -731,8 +806,8 @@ def check_youtube(run):
     with ThreadPoolExecutor(max_workers=4) as ex:       # 8 потоков = лишний повод для 503 от RSS
         results = list(ex.map(lambda c: fetch_channel_feed(run, c), chans))
     fails = [f"{c['name']} ({err})" for c, entries, err in results if entries is None]
-    if fails:
-        run.error("youtube_rss", f"{len(fails)} из {len(chans)} каналов не ответили и после повторов: {', '.join(fails[:5])}")
+    if fails:   # в дайджест идёт не эта сводка, а серия по каждому каналу (yt_feed → update_fail_streaks)
+        print(f"[warn] youtube_rss: {len(fails)} из {len(chans)} каналов без ленты: {', '.join(fails[:5])}")
     max_age_h = th["youtube_speed_max_age_hours"]
     for ch, entries, _ in results:
         if not entries:
@@ -1005,9 +1080,9 @@ YT_POE_ANY_RE = re.compile(r"path\s*of\s*exile|\bpoe\s*[12²]?\b|\bpoe[12]\b|\b�
 def yt_channel_poe_history(run, cid, vid):
     """Есть ли среди последних роликов канала (RSS, до 15 шт., без квоты) другой ролик с PoE / Path of Exile
     в названии. True — есть (канал не «впервые»), False — нет, None — RSS не ответил."""
-    _, entries, err = fetch_channel_feed(run, {"id": cid, "name": cid})
+    entries, err = yt_feed(run, {"id": cid, "name": cid}, track=False)
     if entries is None:
-        run.error("youtube_rss", f"история канала {cid}: {err}")
+        print(f"[warn] youtube_rss: история канала {cid}: {err}")
         return None
     return any(YT_POE_ANY_RE.search(e.get("title", "")) for e in entries[:15] if e.get("yt_videoid") != vid)
 
@@ -1469,6 +1544,113 @@ def digest_drop_reason(run, v):
     return None if is_poe2_video(run, title, "", share) else "YouTube из списка: канал в основном не про PoE 2"
 
 
+# ---------------------------------------------------------------- сбои источников: серии
+FAIL_MIN_STREAK = 3          # прогонов подряд — тогда сбой в дайджест; разовые 503 / таймауты не показываем
+FAIL_IDLE_END = 2 * 3600     # с: ключ не падал столько (и к нему не обращались) — серия кончилась
+FAIL_GROUP = 5               # больше стольких каналов YouTube с одной причиной — одной строкой
+
+
+def fail_reason(msg, channel=False):
+    """Причина сбоя по-русски для дайджеста."""
+    codes = [int(c) for c in re.findall(r"HTTP (\d{3})", msg)]
+    c = codes[0] if codes else None
+    if channel and c == 404:
+        return "канал не найден (404): удалён или неверный ID"
+    if c == 404:
+        return "адрес не найден (404)"
+    if c == 429:
+        return "YouTube ограничивает запросы (429)" if channel else "ограничивает запросы (429)"
+    if c in (401, 403):
+        return f"отказ в доступе ({c})"
+    if c and c >= 500:
+        return f"YouTube не отвечает ({c})" if channel else f"сервер не отвечает ({c})"
+    if c:
+        return f"ошибка HTTP {c}"
+    if "Timeout" in msg:
+        return "нет ответа (таймаут)"
+    if "ConnectionError" in msg or "SSLError" in msg:
+        return "нет соединения"
+    if "квота" in msg:
+        return msg
+    return msg[:120]
+
+
+def update_fail_streaks(run):
+    """Серии сбоев: state["fails"][ключ] = {n, since, last, name, why} — n прогонов подряд с ошибкой.
+    Ключ, к которому обращались и он не упал (или молчит FAIL_IDLE_END), — серия кончилась; если она была
+    ≥ FAIL_MIN_STREAK, строкой в fail_log дня (дайджест покажет «не отвечал N прогонов, ЧЧ:ММ–ЧЧ:ММ»)."""
+    fs, log = run.state["fails"], run.state["fail_log"]
+    for key, (name, why) in run._failed.items():
+        f = fs.setdefault(key, {"n": 0, "since": run.ts})
+        f.update(n=f["n"] + 1, last=run.ts, name=name, why=why)
+    day = rome_time(run.t).strftime("%Y-%m-%d")
+    for key in list(fs):
+        if key in run._failed:
+            continue
+        if key in run._touched or run.ts - fs[key]["last"] > FAIL_IDLE_END:
+            f = fs.pop(key)
+            if f["n"] >= FAIL_MIN_STREAK:
+                log.setdefault(day, []).append({"key": key, "name": f["name"], "why": f["why"], "n": f["n"],
+                                                "since": f["since"], "until": f["last"]})
+                print(f"[ok] сбой кончился: {f['name']} — {f['why']}, {f['n']} {runs_word(f['n'])}")
+    long_now = [f"{f['name']} ×{f['n']}" for f in fs.values() if f["n"] >= FAIL_MIN_STREAK]
+    if long_now:
+        print(f"[warn] сбои ≥ {FAIL_MIN_STREAK} прогонов подряд: {', '.join(long_now[:8])}")
+
+
+def plural(n, one, few, many):
+    if n % 10 == 1 and n % 100 != 11:
+        return one
+    if 2 <= n % 10 <= 4 and not 12 <= n % 100 <= 14:
+        return few
+    return many
+
+
+def runs_word(n, upto=False):
+    """«3 прогона»; upto — родительный после «до»: «до 3 прогонов», «до 21 прогона»."""
+    return plural(n, "прогона", "прогонов", "прогонов") if upto else plural(n, "прогон", "прогона", "прогонов")
+
+
+FAIL_NAMES = {"ggg": "GGG: форум и новости", "ggg_dev": "GGG: dev-трекер", "poe2site": "сайт PoE 2", "reddit": "Reddit",
+              "youtube": "YouTube API", "twitch": "Twitch", "poe2db": "poe2db", "vaal_tools": "vaal.tools", "vaal": "vaal.tools",
+              "clips": "модуль клипов", "clips_twitch": "клипы Twitch", "clips_youtube": "клипы YouTube"}
+
+
+def fail_lines(run, rome):
+    """Строки блока сбоев дайджеста: идущие серии ≥ FAIL_MIN_STREAK и кончившиеся сегодня (по Риму)."""
+    def hm(ts, with_day=False):
+        t = rome_time(dt.datetime.fromtimestamp(ts, UTC))
+        return f"{t:%d.%m %H:%M}" if with_day and t.date() != rome.date() else f"{t:%H:%M}"
+    no_reddit = not (os.environ.get("REDDIT_CLIENT_ID") and os.environ.get("REDDIT_CLIENT_SECRET"))
+    items = [dict(f, key=k, now=True) for k, f in run.state["fails"].items() if f["n"] >= FAIL_MIN_STREAK]
+    items += [dict(f, now=False) for f in run.state["fail_log"].get(rome.strftime("%Y-%m-%d"), [])]
+    # без ключей Reddit режет анонимный доступ всегда — это не сбой
+    items = [f for f in items if not (no_reddit and f["key"] == "reddit")]
+    out, groups = [], {}
+    for f in items:
+        if f["key"].startswith("yt:"):
+            groups.setdefault((f["now"], f["why"]), []).append(f)
+        else:
+            out.append(dict(f, name=FAIL_NAMES.get(f["key"], f["name"])))
+    for (now, why), fs in groups.items():
+        if len(fs) > FAIL_GROUP:
+            names = [f["name"].removeprefix("YouTube: ") for f in sorted(fs, key=lambda f: -f["n"])]
+            out.append({"name": f"YouTube: {len(fs)} {plural(len(fs), 'канал', 'канала', 'каналов')} ({', '.join(names[:4])}…)",
+                        "why": why, "now": now,
+                        "n": max(f["n"] for f in fs), "since": min(f["since"] for f in fs),
+                        "until": max(f.get("until", f.get("last", 0)) for f in fs), "upto": True})
+        else:
+            out += fs
+    lines = []
+    for f in sorted(out, key=lambda f: (not f["now"], f["name"])):
+        n = f"до {f['n']} {runs_word(f['n'], upto=True)}" if f.get("upto") else f"{f['n']} {runs_word(f['n'])}"
+        if f["now"]:
+            lines.append(f"{f['name']} — {f['why']}: {n} подряд, с {hm(f['since'], True)}")
+        else:
+            lines.append(f"{f['name']} — {f['why']}: {n} подряд, {hm(f['since'], True)}–{hm(f['until'])}, сейчас работает")
+    return lines
+
+
 def build_digest(run):
     d = run.state["digest"]
     rome = rome_time(run.t)
@@ -1501,11 +1683,9 @@ def build_digest(run):
             lines.append(f"  …и ещё {len(items) - run.th['digest_max_per_section']}")
     if not n:
         lines.append("\nЗа день ничего заметного. Сторож работает.")
-    errs = dict(run.state["errors"].get(rome.strftime("%Y-%m-%d"), {}))
-    if not (os.environ.get("REDDIT_CLIENT_ID") and os.environ.get("REDDIT_CLIENT_SECRET")):
-        errs.pop("reddit", None)          # без ключей Reddit режет анонимный доступ всегда — это не сбой
-    if errs:
-        lines += ["", "⚠️ <i>Сбои источников сегодня (число прогонов со сбоем): " + esc(", ".join(f"{k} ×{v}" for k, v in sorted(errs.items()))) + "</i>"]
+    fl = fail_lines(run, rome)
+    if fl:
+        lines += ["", "⚠️ <i>Сбои источников (≥ 3 прогонов подряд):</i>"] + [f"<i>• {esc(x)}</i>" for x in fl]
     return chunks(lines)
 
 
@@ -1546,8 +1726,11 @@ def prune(run):
         del st["digest"][k]
     for k in [k for k, v in st["sent"].items() if run.ts - v > 14 * 86400]:
         del st["sent"][k]
-    for day in sorted(st["errors"])[:-3]:
-        del st["errors"][day]
+    for day in sorted(st["fail_log"])[:-3]:
+        del st["fail_log"][day]
+    fb = st.get("yt", {}).get("feed_api", {})
+    for k in [k for k, v in fb.items() if run.ts - v > 2 * 86400]:
+        del fb[k]
 
 
 def main():
@@ -1597,6 +1780,7 @@ def main():
             run.error("clips", f"{type(e).__name__}: {str(e)[:200]}")
         print(f"[ok] clips: {time.time() - t0:.1f} с")
     flush_urgent(run)
+    update_fail_streaks(run)
     maybe_digest(run)
     prune(run)
     for rule, texts in getattr(run, "dropped", {}).items():
