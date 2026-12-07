@@ -24,8 +24,7 @@
     "reddit_urgent_upvotes": 3000,
     "reddit_urgent_window_hours": 3,
     "reddit_digest_upvotes": 500,
-    "digest_hour_rome": 21,
-    "digest_max_per_section": 15
+    "digest_hour_rome": 21
   },
   "keywords": {
     "ggg_urgent": [

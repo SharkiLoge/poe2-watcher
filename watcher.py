@@ -1328,11 +1328,103 @@ def poe2db_links(page):
     return out
 
 
+POE2DB_A = re.compile(r"<a\b([^>]*)>(.*?)</a>", re.S)
+POE2DB_LANGS = "us|cn|tw|kr|ru|jp|fr|de|th|pt|es"
+
+
+def a_attr(attrs, name):
+    """Значение атрибута тега в любых кавычках и в любом порядке атрибутов (poe2db пишет и href="…", и href='…')."""
+    m = re.search(rf'\b{name}\s*=\s*(["\'])(.*?)\1', attrs, re.S)
+    return html.unescape(m.group(2)) if m else None
+
+
+def poe2db_href(href):
+    """'/us/Spirit_Walker' | 'Knight' | 'https://poe2db.tw/us/X#y' → 'Spirit_Walker' / 'Knight' / 'X'; иное — None."""
+    if not href:
+        return None
+    h = re.sub(rf"^(?:https?://poe2db\.tw)?/(?:{POE2DB_LANGS})/", "", href.split("#")[0].split("?")[0]).strip("/")
+    return h if h and "/" not in h and ":" not in h else None
+
+
+def poe2db_text(s):
+    return re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", "", s))).strip()
+
+
+def poe2db_ascendancies(page):
+    """Страница Ascendancy_class → [(вид, href, название, класс)], вид 'class' | 'ascendancy'.
+    Берём подписи <figcaption><a class="<Класс>" href="/us/<страница>">Название</a></figcaption> во вкладке
+    AscendancyClasses: у класса href = его class (Ranger → /us/Ranger), у восхождения — другой (Ranger → /us/Deadeye).
+    data-hover не смотрим: poe2db сменил его формат (была ссылка …Poe_Data_Ascendancy_hover…, теперь ?s=<токен>),
+    из-за этого до 07.12 почти все восхождения отсеивались, а геммы с этой страницы шли как «восхождения»."""
+    m = re.search(r'id="AscendancyClasses"(.*?)(?:id="Ascendancypassives"|$)', page, re.S)
+    pane = m.group(1) if m else page
+    raw = []
+    for cap in re.findall(r"<figcaption\b[^>]*>(.*?)</figcaption>", pane, re.S):
+        a = POE2DB_A.search(cap)
+        if not a:
+            continue
+        cls, href, name = a_attr(a.group(1), "class"), poe2db_href(a_attr(a.group(1), "href")), poe2db_text(a.group(2))
+        cls = (cls or "").split()[0] if cls and cls.split() else ""
+        if not (re.fullmatch(r"[A-Z][A-Za-z]+", cls) and href and 2 <= len(name) <= 60):
+            continue
+        raw.append((cls, href, name))
+    class_name = {cls: name for cls, href, name in raw if href == cls}
+    out, seen = [], set()
+    for cls, href, name in raw:
+        kind = "class" if href == cls else "ascendancy"
+        if (kind, href) in seen:
+            continue
+        seen.add((kind, href))
+        out.append((kind, href, name, class_name.get(cls, cls.replace("_", " "))))
+    return out
+
+
+def poe2db_split_names(s):
+    """'the Knight and the Master-at-Arms' / 'the A, the B and the C' → ['Knight', 'Master-at-Arms'] / [A, B, C]."""
+    s = re.sub(r"\.$", "", s.strip())
+    parts = re.split(r",\s*(?:and\s+)?|\s+and\s+", s)
+    return [re.sub(r"^(?:the|a|an)\s+", "", x.strip(), flags=re.I) for x in parts if x.strip()]
+
+
+def poe2db_version_news(page):
+    """Патчноут версии (Version_X, английский) → [(вид, href, название, класс)] новых классов и восхождений:
+    «Added a new playable class: the <a href="/us/Shadow">Shadow</a>.»
+    «Added two new Ascendancy Classes for the <a …>Duelist</a>: the <a href='Knight'>Knight</a> and the …»
+    Восхождения 1.0 сначала появляются только здесь — на Ascendancy_class их ещё нет."""
+    out = []
+    for li in re.findall(r"<li\b[^>]*>(.*?)</li>", page, re.S):
+        txt = poe2db_text(li)
+        links = {}
+        for attrs, inner in POE2DB_A.findall(li):
+            h = poe2db_href(a_attr(attrs, "href"))
+            if h:
+                links.setdefault(poe2db_text(inner), h)
+        m = re.match(r"Added (?:a|an|one|two|three|four|\d+) new Ascendancy Class(?:es)? (?:for|to) the (.+?)\s*:\s*(.+)$",
+                     txt, re.I)
+        if m:
+            cls = m.group(1).strip()
+            for name in poe2db_split_names(m.group(2)):
+                if 2 <= len(name) <= 60:
+                    out.append(("ascendancy", links.get(name) or name.replace(" ", "_"), name, cls))
+            continue
+        m = re.match(r"Added (?:a|an|one|two|\d+) new playable class(?:es)?\s*:\s*(.+)$", txt, re.I)
+        if m:
+            for name in poe2db_split_names(m.group(1)):
+                if 2 <= len(name) <= 60:
+                    out.append(("class", links.get(name) or name.replace(" ", "_"), name, name))
+    return out
+
+
+def version_key(v):
+    return tuple((0, int(x)) if x.isdigit() else (1, x) for x in re.findall(r"\d+|[A-Za-z]+", v))
+
+
 def check_poe2db(run):
     """poe2db.tw — данные из файлов клиента. Не чаще раза в every_minutes (по умолчанию 30 мин):
     - главная: список версий данных игры (Version_X) и страницы новой лиги (<Лига>_uniques/_gems/_items);
     - страницы лиги: новые уники, геммы, предметы;
-    - Ascendancy_class: новые классы и восхождения."""
+    - Ascendancy_class и патчноут самой новой версии: новые классы и восхождения (название, класс, ссылка).
+    Каждая страница разбирается отдельно: сломанная — строка в лог/сбои, остальные идут дальше."""
     cfg = run.cfg.get("poe2db") or {}
     if not cfg.get("enabled", True):
         return
@@ -1346,7 +1438,16 @@ def check_poe2db(run):
         return
     home = r.text
     found = []      # (ключ, группа, название, ссылка)
-    versions = sorted(set(re.findall(r'href="(?:/us/)?Version_([0-9][0-9A-Za-z.]*)"', home)))
+    asc_found = {}  # (вид, href) → (название, класс, ссылка)
+
+    def guarded(label, fn):
+        try:
+            fn()
+        except Exception as e:      # разметка поменялась так, что разбор упал: лог + сбой, прогон идёт дальше
+            run.error("poe2db", f"{label}: {type(e).__name__}: {str(e)[:150]}")
+
+    versions = sorted(set(re.findall(rf'href="(?:/(?:{POE2DB_LANGS})/)?Version_([0-9][0-9A-Za-z.]*)"', home)),
+                      key=version_key)
     if not versions:
         run.error("poe2db", "на главной нет списка версий — разметка поменялась?")
     for v in versions:
@@ -1358,21 +1459,53 @@ def check_poe2db(run):
         r = run.get("poe2db", base + p)
         if r is None:
             continue
-        got = poe2db_links(r.text)
-        if not got:
-            run.error("poe2db", f"{p}: предметы не найдены — разметка поменялась?")
-        for kind, href, name in got:
-            found.append((f"{kind}:{href}", f"{kind}|{p}", name, base + href))
+
+        def league_page(p=p, text=r.text):
+            got = poe2db_links(text)
+            if not got:
+                run.error("poe2db", f"{p}: предметы не найдены — разметка поменялась?")
+            for kind, href, name in got:
+                found.append((f"{kind}:{href}", f"{kind}|{p}", name, base + href))
+        guarded(p, league_page)
+
     time.sleep(1)
     r = run.get("poe2db", base + "Ascendancy_class")
+    asc_page = []
     if r is not None:
-        asc = re.findall(r'<a class="\w+" data-hover="([^"]*)" href="/us/([^"#?]+)"', r.text)
-        asc = [(h, "ascendancy" if "Ascendancy" in hov else "class") for hov, h in asc
-               if "Ascendancy" in hov or "Characters_hover" in hov]
-        if not asc:
-            run.error("poe2db", "Ascendancy_class: восхождения не найдены — разметка поменялась?")
-        for href, kind in asc:
-            found.append((f"{kind}:{href}", kind, href.replace("_", " "), base + href))
+        def asc_class_page(text=r.text):
+            asc_page.extend(poe2db_ascendancies(text))
+            if not any(k == "ascendancy" for k, *_ in asc_page):
+                run.error("poe2db", "Ascendancy_class: восхождения не найдены — разметка поменялась?")
+            for kind, href, name, cls in asc_page:
+                asc_found[(kind, href)] = (name, cls, base + href)
+        guarded("Ascendancy_class", asc_class_page)
+    if versions:
+        newest = versions[-1]
+        vurl = f"{base}Version_{newest}"
+        time.sleep(1)
+        r = run.get("poe2db", vurl)
+        if r is not None:
+            def version_page(text=r.text):
+                for kind, href, name, cls in poe2db_version_news(text):
+                    # ссылка на свою страницу — когда она уже есть в Ascendancy_class, иначе на патчноут
+                    asc_found.setdefault((kind, href), (name, cls, vurl))
+            guarded(f"Version_{newest}", version_page)
+
+    # 07.12: переход на разбор по подписям. Старый фильтр по data-hover пропускал лишь часть восхождений
+    # (и геммы с этой страницы как «восхождения»), поэтому всё, что сейчас лежит на Ascendancy_class, — не новое:
+    # запоминаем молча один раз, «восхождения»-геммы из state убираем. Патчноут версии сюда не входит.
+    if st.get("asc_parser") != 2 and asc_page:
+        bucket = run.state["seen"].setdefault("poe2db", {})
+        page_keys = {f"{kind}:{href}" for kind, href, *_ in asc_page}
+        stale = [k for k in bucket if k.startswith("ascendancy:") and k not in page_keys]
+        for k in stale:
+            del bucket[k]
+        for k in page_keys:
+            bucket.setdefault(k, run.ts)
+        st["asc_parser"] = 2
+        print(f"[poe2db] разбор восхождений v2: молча запомнено {len(page_keys)} классов/восхождений, "
+              f"убрано {len(stale)} ошибочных ключей (геммы как восхождения)")
+
     new, seen_keys = [], set()
     for key, group, name, link in found:
         if key in seen_keys:
@@ -1380,14 +1513,20 @@ def check_poe2db(run):
         seen_keys.add(key)
         if run.mark_undated("poe2db", key):
             new.append((group, name, link))
+    new_asc = [(kind, name, cls, link) for (kind, href), (name, cls, link) in asc_found.items()
+               if run.mark_undated("poe2db", f"{kind}:{href}")]
     if "poe2db" not in run._known_sources:
-        print(f"[poe2db] первый запуск: молча запомнено {len(seen_keys)} объектов "
+        print(f"[poe2db] первый запуск: молча запомнено {len(seen_keys) + len(asc_found)} объектов "
               f"({len(versions)} версий, {len(pages)} страниц лиги, уники/геммы/предметы, классы и восхождения)")
+    for kind, name, cls, link in new_asc:
+        if kind == "class":
+            run.push("🧬", f"poe2db: новый класс — {name}", "poe2db.tw (датамайн)", link)
+        else:
+            run.push("🧬", f"poe2db: новое восхождение — {name} (класс {cls})", "poe2db.tw (датамайн)", link)
     groups = {}
     for group, name, link in new:
         groups.setdefault(group, []).append((name, link))
-    labels = {"version": "новая версия данных игры", "page": "новая страница лиги", "class": "новый класс",
-              "ascendancy": "новое восхождение"}
+    labels = {"version": "новая версия данных игры", "page": "новая страница лиги"}
     for group, lst in groups.items():
         if group in labels:
             for name, link in lst:
@@ -1397,7 +1536,7 @@ def check_poe2db(run):
             continue
         kind, page = group.split("|", 1)
         what = next((v[1] for v in POE2DB_KINDS.values() if v[0] == kind), "предметы")
-        names = ", ".join(n for n, _ in lst[:12]) + (f" и ещё {len(lst) - 12}" if len(lst) > 12 else "")
+        names = ", ".join(n for n, _ in lst)          # все имена; длинный пуш tg_send делит на части
         link = lst[0][1] if len(lst) == 1 else base + page
         run.push("🧬", f"poe2db: новые {what} ({len(lst)}) — {names}", f"poe2db.tw · {page.replace('_', ' ')}", link)
 
@@ -1467,14 +1606,54 @@ def check_vaal(run):
     for cat, items in cats.items():
         new = [name for key, name in items if run.mark_undated("vaal_tools", f"{cat}:{key}")]
         if new:
-            names = ", ".join(new[:12]) + (f" и ещё {len(new) - 12}" if len(new) > 12 else "")
+            names = ", ".join(new)                    # все имена; длинный пуш tg_send делит на части
             run.push("🧩", f"vaal.tools 1.0: новое — {cat} ({len(new)}): {names}", "vaal.tools (фан-сайт, не GGG)", url)
     if first:
         print(f"[vaal] первый запуск: молча запомнено {total} записей в {len(cats)} категориях и {len(subs)} подстраниц")
 
 
 # ---------------------------------------------------------------- Telegram
+TG_LIMIT = 3900          # Telegram: ≤ 4096 символов в сообщении; запас на разбор HTML-сущностей
+
+
+def tg_len(s):
+    """Длина так, как её считает Telegram (UTF-16: эмодзи — 2)."""
+    return len(s.encode("utf-16-le")) // 2
+
+
+def split_message(text, limit=TG_LIMIT, seps=("\n\n", "\n", ", ")):
+    """Текст → части ≤ limit. Режем по самой крупной границе, что подходит: между пушами (пустая строка),
+    между строками, между именами в списке («, »); посреди строки — только если иначе никак."""
+    if tg_len(text) <= limit:
+        return [text]
+    if not seps:
+        out, cur = [], ""
+        for ch in text:
+            if cur and tg_len(cur) + tg_len(ch) > limit:
+                out.append(cur)
+                cur = ""
+            cur += ch
+        return out + ([cur] if cur else [])
+    sep, out, cur = seps[0], [], None
+    for piece in text.split(sep):
+        for sub in split_message(piece, limit, seps[1:]):
+            cand = sub if cur is None else cur + sep + sub
+            if tg_len(cand) <= limit:
+                cur = cand
+            else:
+                if cur is not None:
+                    out.append(cur)
+                cur = sub
+    if cur is not None and cur.strip():
+        out.append(cur)
+    return out
+
+
 def tg_send(run, text, preview=True):
+    """Одно сообщение; длиннее лимита — несколько подряд (split_message). True — ушли все части."""
+    parts = split_message(text)
+    if len(parts) > 1:
+        return all([tg_send(run, part, preview) for part in parts])
     if run.dry:
         print("\n----- в Telegram ушло бы -----\n" + text)
         return True
@@ -1502,16 +1681,29 @@ def tg_send(run, text, preview=True):
     return False
 
 
-def chunks(lines, limit=3900):
-    out, cur = [], ""
-    for ln in lines:
-        if len(cur) + len(ln) + 1 > limit and cur:
-            out.append(cur)
-            cur = ""
-        cur += ln + "\n"
-    if cur.strip():
-        out.append(cur)
-    return out
+def pack_blocks(head, blocks, limit=TG_LIMIT):
+    """Дайджест → сообщения ≤ limit. head — строки шапки; blocks — [(заголовок раздела | None, строки пункта, первый в разделе)].
+    Пункт (со своими «↳» строками) целиком в одном сообщении; заголовок раздела не отрывается от первого пункта;
+    раздел, перешедший в следующее сообщение, начинается с «<заголовок> (продолжение)». Ничего не выкидывается."""
+    msgs, cur = [], list(head)
+
+    def size(lines):
+        return tg_len("\n".join(lines))
+
+    for title, item, first in blocks:
+        add = (["", title] if first and title else []) + item
+        if cur and size(cur + add) > limit:
+            msgs.append("\n".join(cur))
+            cur = ([title] if first else [f"{title} <i>(продолжение)</i>"]) if title else []
+            add = item
+        if size(cur + add) > limit:          # один пункт длиннее лимита (не бывает: текст пункта ≤ 150 симв.)
+            msgs.extend(split_message("\n".join(cur + add), limit))
+            cur = []
+            continue
+        cur += add
+    if cur and "\n".join(cur).strip():
+        msgs.append("\n".join(cur))
+    return msgs
 
 
 def digest_drop_reason(run, v):
@@ -1654,7 +1846,8 @@ def fail_lines(run, rome):
 def build_digest(run):
     d = run.state["digest"]
     rome = rome_time(run.t)
-    lines = [f"📌 <b>Дайджест PoE 2 — {rome:%d.%m}</b>"]
+    head = [f"📌 <b>Дайджест PoE 2 — {rome:%d.%m}</b>"]
+    blocks = []
     n = 0
     dropped = {}
     for v in d.values():
@@ -1667,26 +1860,22 @@ def build_digest(run):
     for sec, title in SECTION_TITLES:
         items = sorted((v for v in d.values() if v["sec"] == sec and not digest_drop_reason(run, v)),
                        key=lambda v: -v["score"])
-        if not items:
-            continue
-        lines += ["", f"<b>{esc(title)}</b>"]
-        for v in items[: run.th["digest_max_per_section"]]:
+        for i, v in enumerate(items):       # все пункты: не влезает в одно сообщение — pack_blocks делит
             if sec == "yt_comp":           # «Компиляция <канал>: <ссылка>» — одной строкой
-                lines.append(f"• {esc(v['text'][:150])}: {esc(v['url'])}")
+                item = [f"• {esc(v['text'][:150])}: {esc(v['url'])}"]
             elif sec == "yt_live":         # «Стрим <канал>: <название> <ссылка>» — одной строкой
-                lines.append(f"• {esc(v['text'][:150])} {esc(v['url'])}")
-                lines += [f"   ↳ {esc(s)}" for s in v.get("sub", [])[:6]]   # пики heatmap / таймкоды автора
+                item = [f"• {esc(v['text'][:150])} {esc(v['url'])}"]
+                item += [f"   ↳ {esc(s)}" for s in v.get("sub", [])[:6]]   # пики heatmap / таймкоды автора
             else:
-                lines.append(f"• <a href=\"{esc(v['url'])}\">{esc(v['text'][:150])}</a>")
+                item = [f"• <a href=\"{esc(v['url'])}\">{esc(v['text'][:150])}</a>"]
+            blocks.append((f"<b>{esc(title)}</b>", item, i == 0))
             n += 1
-        if len(items) > run.th["digest_max_per_section"]:
-            lines.append(f"  …и ещё {len(items) - run.th['digest_max_per_section']}")
     if not n:
-        lines.append("\nЗа день ничего заметного. Сторож работает.")
+        blocks.append((None, ["", "За день ничего заметного. Сторож работает."], False))
     fl = fail_lines(run, rome)
-    if fl:
-        lines += ["", "⚠️ <i>Сбои источников (≥ 3 прогонов подряд):</i>"] + [f"<i>• {esc(x)}</i>" for x in fl]
-    return chunks(lines)
+    for i, x in enumerate(fl):
+        blocks.append(("⚠️ <i>Сбои источников (≥ 3 прогонов подряд):</i>", [f"<i>• {esc(x)}</i>"], i == 0))
+    return pack_blocks(head, blocks)
 
 
 def maybe_digest(run):
@@ -1698,10 +1887,16 @@ def maybe_digest(run):
     due = rome.hour >= run.th["digest_hour_rome"] and run.state.get("last_digest") != day
     if not (due or run.args.digest_now):
         return
-    ok = all(tg_send(run, part, preview=False) for part in build_digest(run))
-    if ok and not run.dry:
-        run.state["digest"] = {}
-        run.state["last_digest"] = day
+    parts = build_digest(run)
+    sent = [tg_send(run, part, preview=False) for part in parts]
+    if run.dry:
+        return
+    if not any(sent):                 # Telegram недоступен целиком — попробуем весь дайджест в следующем прогоне
+        return
+    # ушло хотя бы что-то: не ушедшие части — в outbox (повтор в следующем прогоне), уже ушедшие не дублируем
+    run.state["outbox"] += [{"text": p, "preview": False} for p, ok in zip(parts, sent) if not ok]
+    run.state["digest"] = {}
+    run.state["last_digest"] = day
 
 
 def flush_urgent(run):
@@ -1709,9 +1904,11 @@ def flush_urgent(run):
     if len(run.urgent) > 8:   # что-то массовое — одним сообщением, а не очередью пушей
         queue = run.state["outbox"] + ["🔥 <b>Сразу несколько событий</b>\n\n" + "\n\n".join(run.urgent)]
     left = []
-    for text in queue:
-        if not tg_send(run, text, preview=True):
-            left.append(text)
+    for m in queue:                   # в outbox — текст пуша или {"text", "preview"} (непрошедшая часть дайджеста)
+        text, preview = (m["text"], m.get("preview", True)) if isinstance(m, dict) else (m, True)
+        for part in split_message(text):
+            if not tg_send(run, part, preview=preview):
+                left.append({"text": part, "preview": preview} if not preview else part)
     run.state["outbox"] = [] if run.dry else left[-30:]
 
 
