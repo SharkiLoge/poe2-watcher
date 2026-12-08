@@ -28,7 +28,7 @@ UTC = dt.timezone.utc
 SOURCES = ("ggg", "reddit", "youtube", "twitch", "poe2db", "vaal")
 
 # Сколько дней помнить уже виденное (по источнику дедупа).
-SEEN_TTL_DAYS = {"ggg": 400, "ggg_dev": 30, "poe2site": 400, "poe2db": 400, "vaal_tools": 400,
+SEEN_TTL_DAYS = {"ggg": 400, "ggg_dev": 30, "poe2site": 400, "poe2community": 400, "ggg_title": 14, "poe2db": 400, "vaal_tools": 400,
                  "reddit_post": 7, "reddit_urgent": 7, "yt_video": 60,
                  "yt_search_en": 10, "yt_search_ru": 10, "twitch_clip": 3, "twitch_star": 3}
 
@@ -282,7 +282,8 @@ def ggg_thread_game(run, url, title):
 
 def check_ggg(run):
     """Все открытые ленты GGG; каждая отдельно, чтобы сбой одной не глушил остальные."""
-    for name, fn in (("ggg", check_ggg_forums), ("ggg_dev", check_ggg_dev), ("poe2site", check_poe2_site)):
+    for name, fn in (("ggg", check_ggg_forums), ("ggg_dev", check_ggg_dev), ("poe2site", check_poe2_site),
+                     ("poe2community", check_poe2_community)):
         try:
             fn(run)
         except Exception as e:
@@ -290,8 +291,35 @@ def check_ggg(run):
 
 
 def ggg_max_age_h(run):
-    """Темы GGG старше этого (по дате темы) — ни пуша, ни дайджеста. config.json → ggg.digest_max_age_hours."""
-    return run.cfg["ggg"].get("digest_max_age_hours", 36)
+    """Темы GGG старше этого (по дате темы) — ни пуша, ни дайджеста. config.json → ggg.digest_max_age_hours
+    (--ggg-max-age-hours — только для проверки на старых постах)."""
+    return getattr(run.args, "ggg_max_age_hours", None) or run.cfg["ggg"].get("digest_max_age_hours", 36)
+
+
+def ggg_title_key(title):
+    """Название новости без регистра, пробелов и знаков: «1.0.0 — Full Release» = «1.0.0 - full release»."""
+    return re.sub(r"[\W_]+", "", title.lower())
+
+
+GGG_TITLE_WINDOW = 3 * 86400   # с: одна и та же новость на двух платформах выходит в пределах этого
+
+
+def ggg_title_pushed(run, title, platform):
+    """Эту новость GGG уже прислали из ДРУГОЙ платформы за последние 3 дня. platform: "old" — форум
+    pathofexile.com / RSS / дев-трекер, "new" — pathofexile2.com/community. Внутри одной платформы
+    названия не сравниваем: «Server Maintenance» каждую неделю — разные темы (их различает id)."""
+    other = "new" if platform == "old" else "old"
+    t = run.state["seen"].get("ggg_title", {}).get(f"{other}:{ggg_title_key(title)}")
+    return t is not None and run.ts - t < GGG_TITLE_WINDOW
+
+
+def ggg_push(run, title, src, url, platform="old"):
+    """🔥 «GGG: <title>»; ту же новость со старого форума и с новой платформы присылаем один раз."""
+    if ggg_title_pushed(run, title, platform):
+        run.drop("GGG: уже прислали из другой ленты", title)
+        return
+    run.state["seen"].setdefault("ggg_title", {})[f"{platform}:{ggg_title_key(title)}"] = run.ts
+    run.push("🔥", f"GGG: {title}", src, url)
 
 
 def check_ggg_forums(run):
@@ -327,7 +355,7 @@ def check_ggg_forums(run):
             run.drop("GGG старше 36 ч", f"{title} ({pub:%d.%m.%Y})")
             continue                      # старая тема (анонсы прошлых месяцев) — только запомнили, никуда не шлём
         if (all_urgent and game == "poe2") or run.kw_ggg.search(title):
-            run.push("🔥", f"GGG: {title}", src, url)
+            ggg_push(run, title, src, url)
         else:
             tag = " (игра не определена)" if game is None else ""
             run.digest("ggg", key, f"{title}{tag}", url, score=int(pub.timestamp()) if pub else run.ts)
@@ -370,7 +398,7 @@ def check_ggg_dev(run):
             # Форумы, где темы создаёт сама GGG (анонсы, патчноуты, пресс-релизы): новая тема — новость.
             # Ответы в них не дублируем — сами темы ловит проверка форумов.
             if run.mark("ggg", thread_key(turl)):
-                run.push("🔥", f"GGG: {title}", f"дев-трекер · форум: {d.get('forum_name', '')} · {poster}", turl)
+                ggg_push(run, title, f"дев-трекер · форум: {d.get('forum_name', '')} · {poster}", turl)
             continue
         rep = replies.setdefault(turl, {"title": title, "forum": d.get("forum_name", ""), "who": [],
                                         "url": f"https://{host}/forum/view-post/{d['id']}"})
@@ -415,6 +443,73 @@ def check_poe2_site(run):
     for key, line, link in found:
         if run.mark_undated("poe2site", key):
             run.push("🆕", f"pathofexile2.com: {line}", "сайт PoE 2", link)
+
+
+def check_poe2_community(run):
+    """pathofexile2.com/community — с 07.12.2026 новости и форум PoE 2 (патчноуты 1.0.0 вышли только тут;
+    старый форум и gggtracker их не видят). Лента по тегу: /internal-api/community/posts?tags[]=<тег>.
+    locale=en_US обязателен: без него выдача зависит от языка клиента, и patch-notes пустой.
+    sort=new — сначала новые (без sort лента идёт от старых, свежее не влезло бы в limit).
+    Пост сотрудника (author.staff) в теге из urgent_tags — 🔥 (хотфиксы и рестарты тоже); в остальных тегах
+    (консоль, гонки — там пишут и игроки) пост сотрудника — 🔥 по ключевым словам, иначе в дайджест."""
+    cfg = run.cfg["ggg"].get("community")
+    if not cfg:
+        return
+    base = cfg["url"].rstrip("/")
+    urgent_tags = set(cfg.get("urgent_tags", []))
+    seeding = run.is_seeding("poe2community")
+    known_before = parse_iso(cfg["seed_known_before"]) if cfg.get("seed_known_before") else None
+    answered, nonempty, pn_empty, posts = 0, 0, False, {}
+    for tag in cfg["tags"]:
+        r = run.get("poe2community", f"{base}/posts", params=[
+            ("limit", cfg.get("limit", 40)), ("offset", 0), ("sort", "new"), ("tags[]", tag), ("locale", "en_US")])
+        if r is None:
+            continue
+        try:
+            data = r.json().get("data")
+        except ValueError:
+            run.error("poe2community", f"тег {tag}: ответ не JSON")
+            continue
+        if not isinstance(data, list):
+            run.error("poe2community", f"тег {tag}: в ответе нет списка постов — формат поменялся?")
+            continue
+        answered += 1
+        nonempty += bool(data)
+        pn_empty |= tag == "patch-notes" and not data
+        for p in data:
+            if isinstance(p, dict) and p.get("id") is not None:
+                posts.setdefault(str(p["id"]), (tag, p))
+    if answered and not nonempty:
+        run.error("poe2community", "лента пуста на всех тегах — locale/формат поменялся?")
+    elif pn_empty:                        # патчноуты там есть всегда (683 и дальше): пусто — сломался запрос
+        run.error("poe2community", "patch-notes пустой — locale/формат ленты поменялся?")
+    for pid, (tag, p) in sorted(posts.items(), key=lambda kv: int(kv[0]) if kv[0].isdigit() else 0):
+        author = p.get("author") or {}
+        if not author.get("staff"):
+            continue
+        title = html.unescape((p.get("title") or "").strip())
+        if not title:
+            continue
+        if not run.mark("poe2community", pid) and not seeding:
+            continue                      # уже видели
+        try:
+            pub = dt.datetime.fromisoformat(p["createTime"]).astimezone(UTC)
+        except (KeyError, TypeError, ValueError):
+            pub = run.t
+        if seeding and (known_before is None or pub <= known_before):
+            run.drop("pathofexile2.com/community: первый прогон, уже известно", title)
+            continue                      # первый прогон: запомнили молча (пост 683 Олег уже знает)
+        if (run.t - pub).total_seconds() > ggg_max_age_h(run) * 3600:
+            run.drop("GGG старше 36 ч", f"{title} ({pub:%d.%m.%Y})")
+            continue
+        url = f"https://pathofexile2.com/community/post/{pid}"
+        tags = [t.get("id") for t in p.get("tags") or [] if isinstance(t, dict)] or [tag]
+        who = (author.get("name") or "GGG").split("#")[0]
+        src = f"pathofexile2.com/community · {', '.join(tags)} · {who}"
+        if urgent_tags & set(tags) or run.kw_ggg.search(title):
+            ggg_push(run, title, src, url, platform="new")
+        elif not ggg_title_pushed(run, title, "new"):
+            run.digest("ggg", f"poe2community:{pid}", f"{title} ({', '.join(tags)})", url, score=int(pub.timestamp()))
 
 
 # ---------------------------------------------------------------- Reddit
@@ -1803,7 +1898,8 @@ def runs_word(n, upto=False):
     return plural(n, "прогона", "прогонов", "прогонов") if upto else plural(n, "прогон", "прогона", "прогонов")
 
 
-FAIL_NAMES = {"ggg": "GGG: форум и новости", "ggg_dev": "GGG: dev-трекер", "poe2site": "сайт PoE 2", "reddit": "Reddit",
+FAIL_NAMES = {"ggg": "GGG: форум и новости", "ggg_dev": "GGG: dev-трекер", "poe2site": "сайт PoE 2",
+              "poe2community": "GGG: новости и форум pathofexile2.com/community", "reddit": "Reddit",
               "youtube": "YouTube API", "twitch": "Twitch", "poe2db": "poe2db", "vaal_tools": "vaal.tools", "vaal": "vaal.tools",
               "clips": "модуль клипов", "clips_twitch": "клипы Twitch", "clips_youtube": "клипы YouTube"}
 
@@ -1939,6 +2035,8 @@ def main():
                     help="отправить тестовое сообщение (можно свой текст) и выйти")
     ap.add_argument("--only", default=",".join(SOURCES), help="источники через запятую: " + ",".join(SOURCES))
     ap.add_argument("--state", default=None, help="путь к state.json (по умолчанию рядом со скриптом)")
+    ap.add_argument("--ggg-max-age-hours", type=float, default=None, metavar="Ч",
+                    help="для проверки: GGG-новости старше этого не слать (вместо digest_max_age_hours)")
     args = ap.parse_args()
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")

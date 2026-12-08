@@ -129,7 +129,15 @@
         2218
       ]
     },
-    "poe2_site_content": "https://pathofexile2.com/internal-api/content.json"
+    "poe2_site_content": "https://pathofexile2.com/internal-api/content.json",
+    "community": {
+      "_comment": "pathofexile2.com/community (с 07.12.2026 новости и форум PoE 2). tags — разделы из /internal-api/community/tags, где пишет GGG; urgent_tags — пост сотрудника там всегда 🔥 (патчноуты, хотфиксы, рестарты, новости); в console/racing пишут и игроки — берём только посты сотрудников, 🔥 по ключевым словам. seed_known_before: в самом первом прогоне (источника ещё нет в state) посты до этого времени запоминаются молча.",
+      "url": "https://pathofexile2.com/internal-api/community",
+      "tags": ["patch-notes", "announcement", "console", "racing"],
+      "urgent_tags": ["patch-notes", "announcement"],
+      "limit": 40,
+      "seed_known_before": "2026-12-08T01:50:00+00:00"
+    }
   },
   "poe2db": {
     "enabled": true,
