@@ -131,10 +131,11 @@
     },
     "poe2_site_content": "https://pathofexile2.com/internal-api/content.json",
     "community": {
-      "_comment": "pathofexile2.com/community (с 07.12.2026 новости и форум PoE 2). tags — разделы из /internal-api/community/tags, где пишет GGG; urgent_tags — пост сотрудника там всегда 🔥 (патчноуты, хотфиксы, рестарты, новости); в console/racing пишут и игроки — берём только посты сотрудников, 🔥 по ключевым словам. seed_known_before: в самом первом прогоне (источника ещё нет в state) посты до этого времени запоминаются молча.",
+      "_comment": "pathofexile2.com/community (с 07.12.2026 новости и форум PoE 2). tags — разделы из /internal-api/community/tags, где пишет GGG; urgent_tags — пост сотрудника там всегда 🔥 (патчноуты, хотфиксы, рестарты, новости); в console/racing пишут и игроки — берём только посты сотрудников, 🔥 по ключевым словам. seed_known_before: в самом первом прогоне (источника ещё нет в state) посты до этого времени запоминаются молча. locales (с 11.12): читаем ленты на этих языках — у каждого свои посты и id, бывают посты только на одном языке; перевод уже присланной новости (та же картинка, рядом по времени) не шлём; язык, который читаем впервые, запоминается молча.",
       "url": "https://pathofexile2.com/internal-api/community",
       "tags": ["patch-notes", "announcement", "console", "racing"],
-      "urgent_tags": ["patch-notes", "announcement"],
+      "locales": ["en_US", "ru_RU"],
+   "urgent_tags": ["patch-notes", "announcement"],
       "limit": 40,
       "seed_known_before": "2026-12-08T01:50:00+00:00"
     }
@@ -679,5 +680,27 @@
         "id": "UCOFe1_zO8FTztvTX8vfkq4w"
       }
     ]
+  },
+  "github": {
+    "_comment": "GitHub GGG (с 11.12: дерево пассивок 1.0 вышло только там). Коммиты и релизы — Atom-ленты github.com (без токена, без лимита REST API); пуш 🔥 «GGG: <label> — коммит/релиз …». poe2_only: репозиторий общий с PoE 1 — шлём только записи про PoE 2 (в тексте PoE 2 или версия 0.x/1.x). org: раз в org_every_hours список репозиториев GGG (публичный REST API) — новый с poe2 в названии → пуш 🆕 и слежка за ним. every_minutes — не чаще; max_age_hours — старее не шлём.",
+    "repos": [
+      {
+        "repo": "grindinggear/poe2-skilltree-export",
+        "label": "дерево пассивок обновлено"
+      },
+      {
+        "repo": "grindinggear/atlastree-export",
+        "label": "дерево атласа PoE 2 обновлено",
+        "poe2_only": true
+      }
+    ],
+    "org": "grindinggear",
+    "org_every_hours": 6,
+    "every_minutes": 10,
+    "max_age_hours": 72
+  },
+  "discord": {
+    "_comment": "Анонсы официального Discord PoE: Олег подписывает свой канал на канал объявлений PoE («Подписаться»), бот читает свой канал. Ключи — секреты DISCORD_BOT_TOKEN и DISCORD_CHANNEL_ID (README → Discord). Нет ключей — источник молчит без сбоя.",
+    "max_age_hours": 36
   }
 }

@@ -28,7 +28,7 @@ UTC = dt.timezone.utc
 SOURCES = ("ggg", "reddit", "youtube", "twitch", "poe2db", "vaal")
 
 # Сколько дней помнить уже виденное (по источнику дедупа).
-SEEN_TTL_DAYS = {"ggg": 400, "ggg_dev": 30, "poe2site": 400, "poe2community": 400, "ggg_title": 14, "poe2db": 400, "vaal_tools": 400,
+SEEN_TTL_DAYS = {"ggg": 400, "ggg_dev": 30, "poe2site": 400, "poe2community": 400, "poe2community_loc": 400, "github": 400, "discord": 30, "ggg_title": 14, "poe2db": 400, "vaal_tools": 400,
                  "reddit_post": 7, "reddit_urgent": 7, "yt_video": 60,
                  "yt_search_en": 10, "yt_search_ru": 10, "twitch_clip": 3, "twitch_star": 3}
 
@@ -283,7 +283,7 @@ def ggg_thread_game(run, url, title):
 def check_ggg(run):
     """Все открытые ленты GGG; каждая отдельно, чтобы сбой одной не глушил остальные."""
     for name, fn in (("ggg", check_ggg_forums), ("ggg_dev", check_ggg_dev), ("poe2site", check_poe2_site),
-                     ("poe2community", check_poe2_community)):
+                     ("poe2community", check_poe2_community), ("github", check_github), ("discord", check_discord)):
         try:
             fn(run)
         except Exception as e:
@@ -451,39 +451,57 @@ def check_poe2_community(run):
     locale=en_US обязателен: без него выдача зависит от языка клиента, и patch-notes пустой.
     sort=new — сначала новые (без sort лента идёт от старых, свежее не влезло бы в limit).
     Пост сотрудника (author.staff) в теге из urgent_tags — 🔥 (хотфиксы и рестарты тоже); в остальных тегах
-    (консоль, гонки — там пишут и игроки) пост сотрудника — 🔥 по ключевым словам, иначе в дайджест."""
+    (консоль, гонки — там пишут и игроки) пост сотрудника — 🔥 по ключевым словам, иначе в дайджест.
+    С 11.12 читаем все языки из locales (en_US и ru_RU): у каждого языка свои посты со своими id; бывают посты
+    только на одном языке (1420 «Item Filter» — только en, 575 «задержка патчноута на русском» — только ru).
+    Перевод уже присланной новости второй раз не шлём (community_twin: та же картинка, вышел рядом по времени)."""
     cfg = run.cfg["ggg"].get("community")
     if not cfg:
         return
     base = cfg["url"].rstrip("/")
     urgent_tags = set(cfg.get("urgent_tags", []))
+    locales = cfg.get("locales") or ["en_US"]
+    main_loc = locales[0]
     seeding = run.is_seeding("poe2community")
     known_before = parse_iso(cfg["seed_known_before"]) if cfg.get("seed_known_before") else None
-    answered, nonempty, pn_empty, posts = 0, 0, False, {}
-    for tag in cfg["tags"]:
-        r = run.get("poe2community", f"{base}/posts", params=[
-            ("limit", cfg.get("limit", 40)), ("offset", 0), ("sort", "new"), ("tags[]", tag), ("locale", "en_US")])
-        if r is None:
-            continue
-        try:
-            data = r.json().get("data")
-        except ValueError:
-            run.error("poe2community", f"тег {tag}: ответ не JSON")
-            continue
-        if not isinstance(data, list):
-            run.error("poe2community", f"тег {tag}: в ответе нет списка постов — формат поменялся?")
-            continue
-        answered += 1
-        nonempty += bool(data)
-        pn_empty |= tag == "patch-notes" and not data
-        for p in data:
-            if isinstance(p, dict) and p.get("id") is not None:
-                posts.setdefault(str(p["id"]), (tag, p))
-    if answered and not nonempty:
-        run.error("poe2community", "лента пуста на всех тегах — locale/формат поменялся?")
-    elif pn_empty:                        # патчноуты там есть всегда (683 и дальше): пусто — сломался запрос
-        run.error("poe2community", "patch-notes пустой — locale/формат ленты поменялся?")
-    for pid, (tag, p) in sorted(posts.items(), key=lambda kv: int(kv[0]) if kv[0].isdigit() else 0):
+    # Языки, которые бот уже читал. До 11.12 читался только en_US: если источник известен, en_US — тоже.
+    loc_known = run.state["seen"].setdefault("poe2community_loc", {})
+    if not loc_known and not seeding:
+        loc_known[main_loc] = run.ts
+    posts = {}
+    for loc in locales:
+        answered, nonempty, pn_empty = 0, 0, False
+        for tag in cfg["tags"]:
+            r = run.get("poe2community", f"{base}/posts", params=[
+                ("limit", cfg.get("limit", 40)), ("offset", 0), ("sort", "new"), ("tags[]", tag), ("locale", loc)])
+            if r is None:
+                continue
+            try:
+                data = r.json().get("data")
+            except ValueError:
+                run.error("poe2community", f"{loc} тег {tag}: ответ не JSON")
+                continue
+            if not isinstance(data, list):
+                run.error("poe2community", f"{loc} тег {tag}: в ответе нет списка постов — формат поменялся?")
+                continue
+            answered += 1
+            nonempty += bool(data)
+            pn_empty |= tag == "patch-notes" and not data
+            for p in data:
+                if isinstance(p, dict) and p.get("id") is not None:
+                    posts.setdefault(str(p["id"]), (tag, p, p.get("locale") or loc))
+        if answered and not nonempty:
+            run.error("poe2community", f"{loc}: лента пуста на всех тегах — locale/формат поменялся?")
+        elif pn_empty and loc == main_loc:   # патчноуты en есть всегда (683 и дальше): пусто — сломался запрос
+            run.error("poe2community", "patch-notes пустой — locale/формат ленты поменялся?")
+    new_locs = set() if seeding or run.seeding is not None else {loc for loc in locales if loc not in loc_known}
+    for loc in locales:
+        loc_known[loc] = run.ts
+    seen_before = set(run.state["seen"].get("poe2community", {}))
+    handled = set()                       # id, разобранные в этом прогоне
+    # Сначала основной язык (en_US), потом остальные: оригинал раньше перевода — пушем идёт оригинал.
+    order = sorted(posts.items(), key=lambda kv: (kv[1][2] != main_loc, int(kv[0]) if kv[0].isdigit() else 0))
+    for pid, (tag, p, loc) in order:
         author = p.get("author") or {}
         if not author.get("staff"):
             continue
@@ -492,6 +510,7 @@ def check_poe2_community(run):
             continue
         if not run.mark("poe2community", pid) and not seeding:
             continue                      # уже видели
+        handled.add(pid)
         try:
             pub = dt.datetime.fromisoformat(p["createTime"]).astimezone(UTC)
         except (KeyError, TypeError, ValueError):
@@ -499,17 +518,274 @@ def check_poe2_community(run):
         if seeding and (known_before is None or pub <= known_before):
             run.drop("pathofexile2.com/community: первый прогон, уже известно", title)
             continue                      # первый прогон: запомнили молча (пост 683 Олег уже знает)
+        if loc in new_locs and pub <= run.t:
+            run.drop(f"pathofexile2.com/community: первый прогон языка {loc}, уже известно", title)
+            continue                      # язык читаем впервые: всё, что уже лежит в его ленте, — молча
+        twin = community_twin(pid, p, loc, posts)
+        if twin and (twin in seen_before or twin in handled):
+            run.drop("pathofexile2.com/community: перевод уже разобранной новости", f"{title} ({loc}, пара {twin})")
+            continue
         if (run.t - pub).total_seconds() > ggg_max_age_h(run) * 3600:
             run.drop("GGG старше 36 ч", f"{title} ({pub:%d.%m.%Y})")
             continue
         url = f"https://pathofexile2.com/community/post/{pid}"
         tags = [t.get("id") for t in p.get("tags") or [] if isinstance(t, dict)] or [tag]
         who = (author.get("name") or "GGG").split("#")[0]
-        src = f"pathofexile2.com/community · {', '.join(tags)} · {who}"
+        lang = "" if loc == main_loc else f" · только {loc.split('_')[0].upper()}"
+        src = f"pathofexile2.com/community · {', '.join(tags)} · {who}{lang}"
         if urgent_tags & set(tags) or run.kw_ggg.search(title):
             ggg_push(run, title, src, url, platform="new")
         elif not ggg_title_pushed(run, title, "new"):
-            run.digest("ggg", f"poe2community:{pid}", f"{title} ({', '.join(tags)})", url, score=int(pub.timestamp()))
+            run.digest("ggg", f"poe2community:{pid}", f"{title} ({', '.join(tags)}{lang.replace(' · ', ', ')})", url,
+                       score=int(pub.timestamp()))
+
+
+COMMUNITY_TWIN_NEAR = 15 * 60        # с: перевод с общей картинкой выходит через ~10 с (бывает 9 мин)
+COMMUNITY_TWIN_FAR = 3 * 86400       # с: перевод со «своей» картинкой — до 3 дней (FAQ 1.0: en 00:33, ru 22:54)
+
+
+def community_twin(pid, p, loc, posts):
+    """id поста-пары на другом языке (та же новость в переводе) или None. У переводов нет ссылки друг на друга
+    (relatedLanguages пустой), но картинка (thumbnail) у них одна. Общую картинку (NewForumThumb — у многих
+    новостей) различаем по времени: пара — в пределах 15 мин; «свою» картинку (одна на язык) — до 3 дней."""
+    th = p.get("thumbnail")
+    if not th:
+        return None
+
+    def when(q):
+        try:
+            return dt.datetime.fromisoformat(q["createTime"]).timestamp()
+        except (KeyError, TypeError, ValueError):
+            return None
+    t = when(p)
+    same = {}                                         # язык -> посты сотрудников с этой картинкой
+    for qid, (_, q, qloc) in posts.items():
+        if q.get("thumbnail") == th and (q.get("author") or {}).get("staff"):
+            same.setdefault(qloc, []).append((qid, q))
+    best = None
+    for qloc, lst in same.items():
+        if qloc == loc:
+            continue
+        unique = len(lst) == 1 and len(same.get(loc, [])) == 1
+        for qid, q in lst:
+            tq = when(q)
+            if t is None or tq is None:
+                continue
+            d = abs(t - tq)
+            if d <= COMMUNITY_TWIN_NEAR or (unique and d <= COMMUNITY_TWIN_FAR):
+                if best is None or d < best[0]:
+                    best = (d, qid)
+    return best[1] if best else None
+
+
+# ---------------------------------------------------------------- GitHub GGG (экспорт дерева пассивок)
+def gh_version(s):
+    """«1.0.0», «0.5.5h», «3.30.0 preview 2» -> кортеж для сравнения; без цифр — None."""
+    m = re.match(r"\s*v?(\d+(?:\.\d+)*)([a-z]?)", s or "", re.I)
+    if not m:
+        return None
+    return tuple(int(x) for x in m.group(1).split(".")) + ((m.group(2) or "").lower(),)
+
+
+def gh_is_poe2(run, text):
+    """Для общих репозиториев (atlastree-export — пока атлас PoE 1, версии 3.x): запись про PoE 2 — если
+    в тексте PoE 2 или версия 0.x / 1.x (нумерация PoE 2)."""
+    return bool(run.kw_poe2.search(text) or re.match(r"\s*v?[01]\.\d", text))
+
+
+def check_github(run):
+    """GitHub GGG: коммиты и релизы экспорта дерева пассивок (grindinggear/poe2-skilltree-export — 11.12 дерево 1.0
+    вышло только там, без новости на сайте). Atom-ленты github.com (commits.atom, releases.atom) — публичные,
+    без токена и без лимита REST API (60 запросов/ч на IP раннера, который делят все пользователи Actions).
+    Новые репозитории организации с «poe2» в названии (например, атлас PoE 2) — раз в org_every_hours через
+    публичный REST API: пуш 🆕 и дальше следим за ним так же. Не чаще раза в every_minutes."""
+    cfg = run.cfg.get("github")
+    if not cfg:
+        return
+    gst = run.state.setdefault("github", {})
+    last = gst.get("checked", 0)
+    if run.ts - last < cfg.get("every_minutes", 10) * 60 - 60 and not run.dry:
+        return
+    gst["checked"] = run.ts
+    repos = [dict(r) for r in cfg.get("repos", [])]
+    names = {r["repo"].lower() for r in repos}
+    org = cfg.get("org")
+    if org and run.ts - gst.get("org_checked", 0) >= cfg.get("org_every_hours", 6) * 3600:
+        check_github_org(run, cfg, gst, org, names | {n.lower() for n in gst.get("auto_repos", [])})
+    for name in gst.get("auto_repos", []):          # найденные новые репозитории PoE 2
+        if name.lower() not in names:
+            repos.append({"repo": name, "label": f"обновлён репозиторий {name}", "poe2_only": False})
+    max_age = cfg.get("max_age_hours", 72) * 3600
+    for rp in repos:
+        repo, label = rp["repo"], rp.get("label", f"обновлён репозиторий {rp['repo']}")
+        poe2_only = rp.get("poe2_only", False)
+        # --- коммиты
+        r = run.get("github", f"https://github.com/{repo}/commits.atom")
+        entries = feedparser.parse(r.content).entries if r is not None else []
+        if r is not None and not entries:
+            run.error("github", f"{repo}: в commits.atom нет записей — формат поменялся?")
+        for e in reversed(entries):                  # от старых к новым
+            key = f"c:{repo}:{e.get('id') or e.get('link')}"
+            title = (e.get("title") or "").strip()
+            if not run.mark("github", key):
+                continue
+            pub = parse_iso(e["updated"]) if e.get("updated") else run.t
+            if (run.t - pub).total_seconds() > max_age:
+                run.drop("GitHub GGG старше 72 ч", f"{repo}: {title}")
+                continue
+            if poe2_only and not gh_is_poe2(run, title):
+                run.drop("GitHub GGG: не PoE 2", f"{repo}: {title}")
+                continue
+            who = e.get("author") or "GGG"
+            run.push("🔥", f"GGG: {label} — коммит «{title}»", f"GitHub {repo} · {who}", e.get("link", ""))
+        # --- релизы: пуш только если версия выше всех уже известных (0.5.5 задним числом 11.12 — не пуш)
+        r = run.get("github", f"https://github.com/{repo}/releases.atom")
+        if r is None:
+            continue
+        rels = feedparser.parse(r.content).entries
+        bucket = run.state["seen"].get("github", {})
+        known_max, fresh = None, []
+        for e in rels:
+            tag = (e.get("link") or e.get("id") or "").rstrip("/").rsplit("/", 1)[-1]
+            key = f"r:{repo}:{tag}"
+            ver = gh_version(tag)
+            if poe2_only and not gh_is_poe2(run, f"{tag} {(e.get('title') or '')}"):
+                if run.mark("github", key):                # релиз PoE 1 в общем репозитории: версии не сравниваем
+                    run.drop("GitHub GGG: не PoE 2", f"{repo}: релиз {tag}")
+                continue
+            if key in bucket:
+                if ver and (known_max is None or ver > known_max):
+                    known_max = ver
+            else:
+                fresh.append((ver, tag, key, e))
+        for ver, tag, key, e in sorted(fresh, key=lambda x: (x[0] is not None, x[0] or ())):
+            title = (e.get("title") or tag).strip()
+            if not run.mark("github", key):
+                continue
+            pub = parse_iso(e["updated"]) if e.get("updated") else run.t
+            if (run.t - pub).total_seconds() > max_age:
+                run.drop("GitHub GGG старше 72 ч", f"{repo}: релиз {tag}")
+                continue
+            if ver is not None and known_max is not None and ver <= known_max:
+                run.drop("GitHub GGG: релиз старой версии", f"{repo}: {tag} «{title}»")
+                continue
+            if ver is not None and any(v2 is not None and v2 > ver for v2, *_ in fresh):
+                run.drop("GitHub GGG: релиз старой версии", f"{repo}: {tag} «{title}»")
+                continue
+            name = title if tag in title else f"{tag} «{title}»"
+            who = e.get("author") or "GGG"
+            run.push("🔥", f"GGG: {label} — релиз {name}", f"GitHub {repo} · {who}", e.get("link", ""))
+            if ver is not None and (known_max is None or ver > known_max):
+                known_max = ver
+
+
+def check_github_org(run, cfg, gst, org, watched):
+    r = run.get("github", f"https://api.github.com/orgs/{org}/repos",
+                params={"per_page": 100, "sort": "created", "direction": "desc"},
+                headers={"Accept": "application/vnd.github+json"})
+    if r is None:
+        return
+    try:
+        lst = r.json()
+    except ValueError:
+        run.error("github", f"{org}: список репозиториев — ответ не JSON")
+        return
+    if not isinstance(lst, list):
+        run.error("github", f"{org}: список репозиториев — формат поменялся?")
+        return
+    gst["org_checked"] = run.ts
+    pat = re.compile(cfg.get("org_poe2_pattern", r"poe2|poe-2|path-?of-?exile-?2"), re.I)
+    for x in lst:
+        name = x.get("full_name") or f"{org}/{x.get('name')}"
+        if not run.mark("github", f"repo:{name.lower()}"):
+            continue
+        if not pat.search(name) or name.lower() in watched:
+            continue
+        gst.setdefault("auto_repos", []).append(name)
+        desc = f" — {x['description']}" if x.get("description") else ""
+        run.push("🆕", f"GGG: новый репозиторий на GitHub — {name}{desc}", "GitHub GGG",
+                 x.get("html_url") or f"https://github.com/{name}")
+
+
+# ---------------------------------------------------------------- Discord (анонсы официального сервера)
+DISCORD_EPOCH_MS = 1420070400000
+
+
+def discord_text(m):
+    """Текст сообщения Discord для Telegram: разметку упоминаний — в читаемый вид."""
+    s = (m.get("content") or "").strip()
+    if not s:
+        for e in m.get("embeds") or []:
+            s = "\n".join(x for x in (e.get("title"), e.get("description")) if x).strip()
+            if s:
+                break
+    s = re.sub(r"<@&\d+>", "@роль", s)
+    s = re.sub(r"<@!?\d+>", "@", s)
+    s = re.sub(r"<#\d+>", "#канал", s)
+    s = re.sub(r"<a?:(\w+):\d+>", r":\1:", s)
+    s = re.sub(r"<t:(\d+)(?::\w)?>", lambda x: dt.datetime.fromtimestamp(int(x.group(1)), UTC).strftime("%d.%m %H:%M UTC"), s)
+    s = re.sub(r"\n{3,}", "\n\n", s)
+    return s[:700] + ("…" if len(s) > 700 else "")
+
+
+def check_discord(run):
+    """Анонсы официального Discord PoE. Читать чужой сервер ботом нельзя (бот туда не добавлен), а «селфбот»
+    на аккаунте Олега запрещён правилами Discord. Поэтому: Олег в канале объявлений PoE жмёт «Подписаться»
+    и выбирает канал СВОЕГО сервера — Discord сам копирует туда каждое опубликованное объявление; наш бот
+    (добавлен только на сервер Олега) читает этот канал через REST API. Ключи: DISCORD_BOT_TOKEN и
+    DISCORD_CHANNEL_ID (секреты). Нет ключей — источник выключен, без сбоя."""
+    token = os.environ.get("DISCORD_BOT_TOKEN")
+    chan = os.environ.get("DISCORD_CHANNEL_ID") or (run.cfg.get("discord") or {}).get("channel_id")
+    if not (token and chan):
+        return
+    api = "https://discord.com/api/v10"
+    headers = {"Authorization": f"Bot {token}",
+               "User-Agent": "DiscordBot (https://github.com/SharkiLoge/poe2-watcher, 1.0)"}
+    dst = run.state.setdefault("discord", {})
+    if dst.get("channel") != str(chan):             # id сервера — для ссылки на сообщение (один раз)
+        r = run.get("discord", f"{api}/channels/{chan}", headers=headers)
+        if r is None:
+            return
+        try:
+            guild = r.json().get("guild_id")
+        except ValueError:
+            guild = None
+        dst.update(channel=str(chan), guild=str(guild or "@me"))
+    r = run.get("discord", f"{api}/channels/{chan}/messages", params={"limit": 30}, headers=headers)
+    if r is None:
+        return
+    try:
+        msgs = r.json()
+    except ValueError:
+        run.error("discord", "ответ не JSON")
+        return
+    if not isinstance(msgs, list):
+        run.error("discord", "в ответе нет списка сообщений")
+        return
+    max_age = (run.cfg.get("discord") or {}).get("max_age_hours", 36) * 3600
+    empty = 0
+    for m in sorted(msgs, key=lambda x: int(x.get("id", 0))):
+        mid = str(m.get("id", ""))
+        if not mid or not run.mark("discord", mid):
+            continue
+        sent = dt.datetime.fromtimestamp(((int(mid) >> 22) + DISCORD_EPOCH_MS) / 1000, UTC)
+        if (run.t - sent).total_seconds() > max_age:
+            continue
+        text = discord_text(m)
+        if not text and m.get("attachments"):
+            text = "вложение: " + ", ".join(a.get("filename", "файл") for a in m["attachments"])
+        if not text:
+            empty += 1
+            continue
+        ref = m.get("message_reference") or {}
+        if ref.get("guild_id") and ref.get("channel_id") and ref.get("message_id"):   # копия: ссылка на оригинал
+            url = f"https://discord.com/channels/{ref['guild_id']}/{ref['channel_id']}/{ref['message_id']}"
+        else:
+            url = f"https://discord.com/channels/{dst.get('guild', '@me')}/{chan}/{mid}"
+        who = ((m.get("author") or {}).get("username") or "Discord").strip()
+        run.push("📢", f"Discord PoE ({sent:%H:%M} UTC): {text}", f"Discord · {who}", url)
+    if empty:
+        run.error("discord", f"{empty} сообщ. без текста — включён ли Message Content Intent у бота?")
 
 
 # ---------------------------------------------------------------- Reddit
@@ -1900,6 +2176,7 @@ def runs_word(n, upto=False):
 
 FAIL_NAMES = {"ggg": "GGG: форум и новости", "ggg_dev": "GGG: dev-трекер", "poe2site": "сайт PoE 2",
               "poe2community": "GGG: новости и форум pathofexile2.com/community", "reddit": "Reddit",
+              "github": "GitHub GGG (дерево пассивок)", "discord": "Discord PoE (анонсы)",
               "youtube": "YouTube API", "twitch": "Twitch", "poe2db": "poe2db", "vaal_tools": "vaal.tools", "vaal": "vaal.tools",
               "clips": "модуль клипов", "clips_twitch": "клипы Twitch", "clips_youtube": "клипы YouTube"}
 
