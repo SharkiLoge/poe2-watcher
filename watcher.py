@@ -1161,6 +1161,111 @@ def is_poe2_video(run, title, desc, channel_poe2_share):
     return channel_poe2_share >= 0.5
 
 
+# ---------------------------------------------------------------- группа «клипы» (FIX_BOT_1512, Олег 15.12)
+# Каналы-нарезчики (config youtube.channels, "group": "clips") первыми выкладывают моменты стримеров. Сигнал —
+# 🔥 «Клип стреляет»: ролик набирает быстрее нормы своего канала (норма — та же, что у 🚀). Обычные ролики группы
+# в дайджест не идут: одна строка «🎬 клипы: N новых, …». clips.py эти каналы не проверяет — правило одно.
+CLIP_TAG_STOP = re.compile(r"^(?:path\s*of\s*exile\w*|poe\w*|twitch|shorts?|gaming|arpg|gggames|pathfoexile)$", re.I)
+
+
+def clip_group(run):
+    return run.cfg["youtube"].get("clip_group") or {}
+
+
+def clip_channels(run):
+    """{id: имя} каналов группы «клипы»."""
+    return {c["id"]: c["name"] for c in run.cfg["youtube"]["channels"] if c.get("group") == "clips"}
+
+
+def clip_nicks(run, title):
+    """Ники стримеров в названии клипа — в пуш отдельной строкой (Claude сразу ищет первоисточник).
+    Форматы каналов: POEClipZ «Ник   название», ExileRecap «… | #Ник #PathOfExile2», «[POE 2 CLIPS] … - ник», @ник;
+    плюс известные ники: config clip_group.streamers («Ник|алиас», кириллица — по началу слова) и топ PoE 2 на Twitch."""
+    t = html.unescape(title or "")
+    found = []                                     # (позиция в названии, ник)
+
+    def add(pos, nick):
+        nick = nick.strip(" -|:#@")
+        if len(nick) >= 3 and not CLIP_TAG_STOP.match(nick) and all(nick.lower() != n.lower() for _, n in found):
+            found.append((pos, nick))
+    m = re.match(r"^\s*([^\s|#\[][^|#]{1,28}?)\s{2,}\S", t)
+    if m:
+        add(0, m.group(1))
+    m = re.search(r"\|\s*#(\w+)", t)
+    if m:
+        add(m.start(1), m.group(1))
+    m = re.search(r"\[poe ?2 clips\].* - (\S+)\s*$", t, re.I)
+    if m:
+        add(m.start(1), m.group(1))
+    for m in re.finditer(r"@(\w{3,})", t):
+        add(m.start(1), m.group(1))
+    known = [s.split("|") for s in clip_group(run).get("streamers", [])]
+    known += [[n] for n in run.state.get("clips", {}).get("tw_watch", {}).get("names", []) if n.isascii()]
+    for names in known:
+        for alias in names:
+            if len(alias) < 3:
+                continue
+            tail = r"(?![a-z0-9])" if alias.isascii() else r"\w*"
+            m = re.search(r"(?<!\w)" + re.escape(alias).replace(r"\ ", r"[\s_]?") + tail, t, re.I)
+            if m:
+                add(m.start(), names[0])
+                break
+    return [n for _, n in sorted(found)]
+
+
+def clip_is_short(run, vid):
+    """/shorts/<id> отвечает 200 только шортсам (без ключа и квоты). None — не узнали."""
+    try:
+        return run.http.head(f"https://www.youtube.com/shorts/{vid}", allow_redirects=False, timeout=15).status_code == 200
+    except requests.RequestException:
+        return None
+
+
+def clip_check(run, vid, d, samples, b, age_h):
+    """Ролик канала группы «клипы»: 🔥 «Клип стреляет», если просмотры ≥ multiplier × нормы канала на этот возраст
+    (норма — медиана, как у 🚀) и ≥ min_views; у канала без истории (< history_videos роликов в норме) —
+    ≥ no_history_views за первые no_history_hours ч. Один ролик — один пуш."""
+    g, th = clip_group(run), run.th
+    nh = th["youtube_norm_hours"]
+    if age_h * 60 < th["youtube_speed_min_age_minutes"]:
+        return
+    hist = len(samples) >= g["history_videos"] or (b or {}).get("n", 0) >= g["history_videos"]
+    if hist:
+        norm = statistics.median(samples) if len(samples) >= 3 else b["v"]
+        expected = norm * (age_h / nh) ** (0.6 if age_h <= nh else 0.35)
+        if d["v"] < g["min_views"] or d["v"] < g["multiplier"] * expected:
+            return
+        why = f"в {d['v'] / max(expected, 1):.0f}× быстрее нормы канала (~{fmt_num(norm)} за {nh} ч)"
+    else:
+        if age_h > g["no_history_hours"] or d["v"] < g["no_history_views"]:
+            return
+        why = (f"у канала нет истории (меньше {g['history_videos']} роликов): ≥ {fmt_num(g['no_history_views'])} "
+               f"за {g['no_history_hours']} ч")
+    d["a"] = 1
+    if run.was_sent("yt:" + vid):
+        run.drop("🔥 Клип стреляет: ролик уже присылали", f"{d['n']}: {d['t']}")
+        return
+    run.mark_sent("yt:" + vid)
+    url = f"https://www.youtube.com/watch?v={vid}"
+    short = clip_is_short(run, vid)
+    plat = "YouTube Shorts" if short else "YouTube" if short is False else "YouTube (шортс?)"
+    nicks = clip_nicks(run, d["t"])
+    lines = [f"🔥 <b>Клип стреляет</b> · {esc(plat)} · {esc(d['n'])}",
+             f"«{esc(d['t'])}»",
+             f"{fmt_num(d['v'])} просмотров за {age_h:.1f} ч · {esc(why)}",
+             f"Стример: <b>{esc(', '.join(nicks))}</b>" if nicks else "Стример: в названии нет — смотри ролик"]
+    k = d.get("k")
+    if k and k[0] == "react" and k[1]:
+        lines.append(f"Первоисточник (ссылка в описании): https://www.youtube.com/watch?v={k[1]}")
+    lines.append(f"<i>YouTube · группа «клипы»</i> · {esc(url)}")
+    run.urgent.append("\n".join(lines))
+    dk = f"yt_clip|{vid}"
+    if dk not in run.state["digest"]:
+        run.digest("yt_clip", vid, f"{d['n']}: {d['t']}", url, score=d["v"], cid=d["c"])
+    run.state["digest"][dk]["fired"] = 1
+    print(f"[clips-group] 🔥 {d['n']}: «{d['t']}» {d['v']} за {age_h:.1f} ч — {why}; ники: {nicks}")
+
+
 def check_youtube(run):
     th, yt = run.th, run.state.setdefault("yt", {})
     videos = yt.setdefault("videos", {})
@@ -1174,6 +1279,7 @@ def check_youtube(run):
         del live[k]
     peaks = yt.setdefault("peaks", {})   # записи стримов из «🔴 стримы»: пики heatmap после конца эфира (live_peaks)
     chans = run.cfg["youtube"]["channels"]
+    clip_ids = clip_channels(run)        # группа «клипы»: своё правило 🔥 и одна строка в дайджесте
     with ThreadPoolExecutor(max_workers=4) as ex:       # 8 потоков = лишний повод для 503 от RSS
         results = list(ex.map(lambda c: fetch_channel_feed(run, c), chans))
     fails = [f"{c['name']} ({err})" for c, entries, err in results if entries is None]
@@ -1189,7 +1295,7 @@ def check_youtube(run):
         yt.setdefault("share", {})[cid] = round(share, 2)   # для фильтра уже накопленного в дайджесте
         # Норма-заготовка, пока не накопились реальные замеры за 6 ч: доля от медианы просмотров роликов старше 3 дней.
         b = boot.get(cid)
-        if not b or run.ts - b.get("ts", 0) > 7 * 86400:
+        if not b or run.ts - b.get("ts", 0) > 7 * 86400 or "n" not in b:   # n — из скольких роликов (группа «клипы»)
             old = []
             for e in entries:
                 if e.get("yt_videoid") in live:
@@ -1200,7 +1306,7 @@ def check_youtube(run):
                         old.append(int(e["media_statistics"].get("views", 0)))
             if len(old) >= 3:
                 boot[cid] = {"v": int(statistics.median(old[: th["youtube_norm_videos"]]) * th["youtube_norm_bootstrap_fraction"]),
-                             "ts": run.ts}
+                             "ts": run.ts, "n": len(old[: th["youtube_norm_videos"]])}
         for e in entries:
             vid = e.get("yt_videoid")
             if not vid or not e.get("published_parsed"):
@@ -1219,7 +1325,10 @@ def check_youtube(run):
                         run.push("🔥", f"GGG на YouTube: {title}", "YouTube Path of Exile", url)
                         run.mark_sent("yt:" + vid)
                 elif age_h < 48 and re.search(r"path of exile|\bpoe|пое|wraeclast|exile", title + " " + e.get("summary", ""), re.I):
-                    if yt_list_ok(run, title, e.get("summary"), share):
+                    if yt_list_ok(run, title, e.get("summary"), share) and cid in clip_ids:
+                        # группа «клипы»: в дайджест только счётчик («🎬 клипы: N новых, …»), сам ролик — пушем, если выстрелит
+                        run.digest("yt_clip", vid, f"{ch['name']}: {title}", url, score=views, cid=cid)
+                    elif yt_list_ok(run, title, e.get("summary"), share):
                         run.digest("yt_list", vid, f"{ch['name']}: {title}", url, score=views, title=title, cid=cid, ok=1)
                     else:
                         run.drop("YouTube из списка: PoE 1 / не про PoE 2", f"{ch['name']}: {title}")
@@ -1244,12 +1353,15 @@ def check_youtube(run):
                 d["live"] = 1
                 live[it["id"]] = run.ts
                 had = run.state["digest"].pop(dk, None)
-                if had or (d["poe2"] and not run.poe1_only(d["t"])):
+                if d["c"] in clip_ids:
+                    run.state["digest"].pop(f"yt_clip|{it['id']}", None)   # группа «клипы»: стрим — не клип, не считаем
+                elif had or (d["poe2"] and not run.poe1_only(d["t"])):
                     d["lq"] = 1                   # стрим в «🔴 стримы» — за ним следит live_peaks
                     run.digest("yt_live", it["id"], f"Стрим {d['n']}: {d['t']}",
                                f"https://www.youtube.com/watch?v={it['id']}", score=d["v"])
                 if not d["a"]:
-                    run.drop("запись стрима / премьера — не 🚀, строка в дайджест", f"{d['n']}: {d['t']}")
+                    run.drop("запись стрима / премьера — не 🚀/🔥" + ("" if d["c"] in clip_ids else ", строка в дайджест"),
+                             f"{d['n']}: {d['t']}")
             lsd = it.get("liveStreamingDetails")
             if lsd is not None and (d.get("lq") or it["id"] in peaks or (d["poe2"] and not run.poe1_only(d["t"]))):
                 pk = peaks.setdefault(it["id"], {"c": d["c"], "n": d["n"], "t": d["t"], "reg": run.ts})
@@ -1273,6 +1385,10 @@ def check_youtube(run):
             if age_h <= nh + 2 and d["v"] > 0:
                 samples = (samples + [int(d["v"] * (nh / age_h) ** 0.6)])[-th["youtube_norm_videos"]:]
                 norms[d["c"]] = samples
+        if d["c"] in clip_ids:            # группа «клипы»: вместо 🚀 — 🔥 «Клип стреляет» (своё правило)
+            if not d["a"] and d["poe2"]:
+                clip_check(run, vid, d, samples, boot.get(d["c"]), age_h)
+            continue
         norm = statistics.median(samples) if len(samples) >= 3 else (boot.get(d["c"]) or {}).get("v")
         if not norm or d["a"] or not d["poe2"]:
             continue
@@ -2080,6 +2196,12 @@ def pack_blocks(head, blocks, limit=TG_LIMIT):
 def digest_drop_reason(run, v):
     """Почему запись дайджеста не показывать (None — показать). Те же правила, что при сборе, —
     чтобы ушло и то, что накопилось в state до правки."""
+    if v["sec"] in ("yt_list", "yt_comp", "yt_live"):
+        cl = clip_channels(run)
+        if v.get("cid") in cl or any(v["text"].startswith(p) for n in cl.values()
+                                     for p in (f"{n}: ", f"Компиляция {n}", f"Стрим {n}: ")):
+            if not (v["sec"] == "yt_live" and v.get("sub")):     # пики/таймкоды в записи стрима — оставляем
+                return "группа «клипы»: обычные ролики — одной строкой"
     if v["sec"] == "ggg":
         if v["score"] < run.ts - ggg_max_age_h(run) * 3600:
             return "GGG старше 36 ч"
@@ -2243,6 +2365,13 @@ def build_digest(run):
                 item = [f"• <a href=\"{esc(v['url'])}\">{esc(v['text'][:150])}</a>"]
             blocks.append((f"<b>{esc(title)}</b>", item, i == 0))
             n += 1
+    clips = [v for v in d.values() if v["sec"] == "yt_clip"]
+    if clips:                          # группа «клипы» (FIX_BOT_1512): обычные ролики — одной строкой
+        fired = sum(1 for v in clips if v.get("fired"))
+        line = f"🎬 клипы: {len(clips)} {plural(len(clips), 'новый', 'новых', 'новых')}, " + (
+            f"выстрелило {fired} (пуш 🔥 «Клип стреляет» уже был)" if fired else "ничего не выстрелило")
+        blocks.append((None, ["", esc(line)], False))
+        n += 1
     if not n:
         blocks.append((None, ["", "За день ничего заметного. Сторож работает."], False))
     fl = fail_lines(run, rome)

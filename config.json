@@ -225,6 +225,20 @@
     "poe1_game_name": "Path of Exile"
   },
   "youtube": {
+    "clip_group": {
+      "_comment": "Группа «клипы» (FIX_BOT_1512): каналы с \"group\": \"clips\" в channels ниже — нарезчики моментов стримеров. Пуш 🔥 «Клип стреляет», только когда ролик ≥ multiplier × медианы канала на тот же возраст (норма как у 🚀) и ≥ min_views; у канала без истории (меньше history_videos роликов в норме) — ≥ no_history_views за первые no_history_hours ч. Обычные ролики группы в дайджест не идут — одна строка «клипы: N новых…». clips.py эти каналы не проверяет (правило одно). streamers — ники для пуша: «Ник|алиас|алиас» (алиасы кириллицей — по началу слова: Агроморф → Агроморфу).",
+      "multiplier": 3,
+      "min_views": 3000,
+      "history_videos": 10,
+      "no_history_views": 5000,
+      "no_history_hours": 6,
+      "streamers": ["AgroMorph|Агроморф|Агроморфу", "Skladic|Складик", "madarapoe|Мадара|Мадарыч", "pathofexilebota|poe bota|Бота",
+                    "Alkaizerx|Alkaizer|Алкайзер", "Fubgun|Фабган", "Zizaran|Зизаран", "Ruetoo", "ds_lily|DSlily|DS Lily",
+                    "Mathil1|Mathil", "Quin69|Quin", "Steelmage", "Pestily", "imexile", "DEADRABB1T", "GhazzyTV|Ghazzy",
+                    "Empyrian", "Palsteron", "CaptainLance9|CaptainLance", "jungroan", "Goratha", "spicysushi",
+                    "Raxxanterax|Raxx", "zackrawrr|Asmongold", "Lolcohol", "Kripparrian|Kripp", "tytykiller", "Cutedog",
+                    "DarthMicrotransaction|DMT", "ronarray", "Angormus", "MOONMOON", "GuyThatDies", "lesmall", "xthefarmerx"]
+    },
     "search_queries": [
       {
         "q": "Path of Exile 2",
@@ -391,11 +405,13 @@
       },
       {
         "name": "PoE Moments",
-        "id": "UCoBQ7hzmEGao_33C06oL0aQ"
+        "id": "UCoBQ7hzmEGao_33C06oL0aQ",
+        "group": "clips"
       },
       {
         "name": "POEClipZ",
-        "id": "UCyGYBCIwpVZYEqhJzTITTBg"
+        "id": "UCyGYBCIwpVZYEqhJzTITTBg",
+        "group": "clips"
       },
       {
         "name": "GamerForLife",
@@ -403,35 +419,43 @@
       },
       {
         "name": "Exiled Again",
-        "id": "UCqFftuISNP9zT2TFkHnDNJg"
+        "id": "UCqFftuISNP9zT2TFkHnDNJg",
+        "group": "clips"
       },
       {
         "name": "Path of Exile 2 Clips",
-        "id": "UCODj7R0_V5YbhTk5NH_6WVg"
+        "id": "UCODj7R0_V5YbhTk5NH_6WVg",
+        "group": "clips"
       },
       {
         "name": "Path of Exile Clips",
-        "id": "UCwmbYB0u-6D2pwdgJJ227Jg"
+        "id": "UCwmbYB0u-6D2pwdgJJ227Jg",
+        "group": "clips"
       },
       {
         "name": "Wraeclast Rewind",
-        "id": "UCojBcUtopP3Z_Ro4k765Sbw"
+        "id": "UCojBcUtopP3Z_Ro4k765Sbw",
+        "group": "clips"
       },
       {
         "name": "No Context Wraeclast",
-        "id": "UCMwMHIme7ysaEKXgY4SBc7g"
+        "id": "UCMwMHIme7ysaEKXgY4SBc7g",
+        "group": "clips"
       },
       {
         "name": "ExileRecap",
-        "id": "UCNktsOS2HOn7GvmUuFVIfaQ"
+        "id": "UCNktsOS2HOn7GvmUuFVIfaQ",
+        "group": "clips"
       },
       {
         "name": "Quin69 Highlights",
-        "id": "UCyv3RtRahU41TOQ4ImvbauQ"
+        "id": "UCyv3RtRahU41TOQ4ImvbauQ",
+        "group": "clips"
       },
       {
         "name": "LeSmall Clips",
-        "id": "UChQ53YC76yDi6tIdcPcts3w"
+        "id": "UChQ53YC76yDi6tIdcPcts3w",
+        "group": "clips"
       },
       {
         "name": "Unstoppablebtw",
@@ -499,11 +523,13 @@
       },
       {
         "name": "Madarapoe Highlights",
-        "id": "UCZhj307EXOYPHGdvRmMRuPg"
+        "id": "UCZhj307EXOYPHGdvRmMRuPg",
+        "group": "clips"
       },
       {
         "name": "madarapoe clips",
-        "id": "UCMh-nm9y5Xe0RzKLyRaNUjg"
+        "id": "UCMh-nm9y5Xe0RzKLyRaNUjg",
+        "group": "clips"
       },
       {
         "name": "madarochka",
@@ -515,15 +541,18 @@
       },
       {
         "name": "poe bota_лучшее",
-        "id": "UC_8Snc__m__BwwjN6kTUYiQ"
+        "id": "UC_8Snc__m__BwwjN6kTUYiQ",
+        "group": "clips"
       },
       {
         "name": "Нарезки pathofexilebota",
-        "id": "UCi7TfI5rQufouaBH9fo3h9g"
+        "id": "UCi7TfI5rQufouaBH9fo3h9g",
+        "group": "clips"
       },
       {
         "name": "poe bota клипы",
-        "id": "UCGpUA4YlQsgU1XRjdUWk7VQ"
+        "id": "UCGpUA4YlQsgU1XRjdUWk7VQ",
+        "group": "clips"
       },
       {
         "name": "AGROMORF",
@@ -576,6 +605,16 @@
       {
         "name": "LumdouN (только следить, кадры не брать)",
         "id": "UCuVDYg7L_Ue3bBpPQnXe7hg"
+      },
+      {
+        "name": "PoeEnhancer",
+        "id": "UC1lYyGJ84cfichYCVkkdfVw",
+        "group": "clips"
+      },
+      {
+        "name": "Empyriangaming",
+        "id": "UCx6GR83AbXiSX2gesCxSPPw",
+        "group": "clips"
       }
     ]
   },

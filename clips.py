@@ -339,6 +339,13 @@ def yt_feeds(run, channels):
     return res
 
 
+def yt_channels(run):
+    """Каналы модуля без группы «клипы» (config youtube.channels, "group": "clips"): их ролики проверяет watcher.py
+    своим правилом 🔥 «Клип стреляет» (FIX_BOT_1512) — второе правило дало бы пуши не по той норме."""
+    grp = {x["id"] for x in run.cfg["youtube"]["channels"] if x.get("group") == "clips"}
+    return [ch for ch in run.cfg["clips"]["youtube_channels"] if ch["id"] not in grp]
+
+
 def yt_baseline(c, cs, cid, entries, now_ts, live=()):
     """Средняя скорость канала (просм./ч за первые сутки) по последним 10 роликам.
     Свои замеры (ролик увидели в возрасте ~сутки) — когда их ≥ 3; до того — из RSS:
@@ -377,7 +384,7 @@ def clips_youtube(run, cs, seeding, cands, rockets):
     yv = cs.setdefault("yt", {})
     live = run.state.setdefault("yt", {}).setdefault("live", {})   # стримы/премьеры, найденные watcher.py и здесь
     fresh = {}
-    for ch, entries, _ in yt_feeds(run, c["youtube_channels"]):
+    for ch, entries, _ in yt_feeds(run, yt_channels(run)):
         if not entries:
             continue
         base = yt_baseline(c, cs, ch["id"], entries, run.ts, live)
@@ -529,7 +536,7 @@ def simulate(run, curve=0.5):
                 prev_v, t = v, t + 1 / 6
     # YouTube
     vids, meta = [], {}
-    for ch, entries, _ in yt_feeds(run, c["youtube_channels"]):
+    for ch, entries, _ in yt_feeds(run, yt_channels(run)):
         if not entries:
             continue
         base = yt_baseline(c, cs, ch["id"], entries, run.ts)
@@ -542,7 +549,7 @@ def simulate(run, curve=0.5):
                 vids.append(e["yt_videoid"])
                 meta[e["yt_videoid"]] = (ch, e.get("title", ""), A, base)
     stats = yt_videos(run, vids)
-    print(f"[sim] YouTube: роликов за 24 ч {len(vids)} на {len(c['youtube_channels'])} каналах")
+    print(f"[sim] YouTube: роликов за 24 ч {len(vids)} на {len(yt_channels(run))} каналах")
     for vid in vids:
         if vid not in stats:
             continue
