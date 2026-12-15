@@ -1177,6 +1177,12 @@ def clip_channels(run):
     return {c["id"]: c["name"] for c in run.cfg["youtube"]["channels"] if c.get("group") == "clips"}
 
 
+def clip_poe2(run, ch, title, desc, share):
+    """Ролик канала группы — про PoE 2. "poe_any": true — нарезки стримера, который играет только в PoE (бота, Мадара):
+    в их названиях игру обычно не пишут («ЛОВУШЕЧКА ОКАЗАЛАСЬ ВИЛКОЙ»), поэтому всё, кроме явного PoE 1, — PoE 2."""
+    return yt_list_ok(run, title, desc, share) or bool(ch.get("poe_any") and not run.poe1_only(title))
+
+
 def clip_nicks(run, title):
     """Ники стримеров в названии клипа — в пуш отдельной строкой (Claude сразу ищет первоисточник).
     Форматы каналов: POEClipZ «Ник   название», ExileRecap «… | #Ник #PathOfExile2», «[POE 2 CLIPS] … - ник», @ник;
@@ -1250,6 +1256,9 @@ def clip_check(run, vid, d, samples, b, age_h):
     short = clip_is_short(run, vid)
     plat = "YouTube Shorts" if short else "YouTube" if short is False else "YouTube (шортс?)"
     nicks = clip_nicks(run, d["t"])
+    own = next((c.get("streamer") for c in run.cfg["youtube"]["channels"] if c["id"] == d["c"]), None)
+    if own and all(own.lower() != n.lower() for n in nicks):
+        nicks.insert(0, own)              # канал нарезок одного стримера: ник — сам стример канала
     lines = [f"🔥 <b>Клип стреляет</b> · {esc(plat)} · {esc(d['n'])}",
              f"«{esc(d['t'])}»",
              f"{fmt_num(d['v'])} просмотров за {age_h:.1f} ч · {esc(why)}",
@@ -1324,21 +1333,27 @@ def check_youtube(run):
                     if age_h < 72 and not run.poe1_only(title) and not run.was_sent("yt:" + vid):
                         run.push("🔥", f"GGG на YouTube: {title}", "YouTube Path of Exile", url)
                         run.mark_sent("yt:" + vid)
-                elif age_h < 48 and re.search(r"path of exile|\bpoe|пое|wraeclast|exile", title + " " + e.get("summary", ""), re.I):
-                    if yt_list_ok(run, title, e.get("summary"), share) and cid in clip_ids:
-                        # группа «клипы»: в дайджест только счётчик («🎬 клипы: N новых, …»), сам ролик — пушем, если выстрелит
+                elif cid in clip_ids and age_h < 48:
+                    # группа «клипы»: в дайджест только счётчик («🎬 клипы: N новых, …»), сам ролик — пушем, если выстрелит
+                    if clip_poe2(run, ch, title, e.get("summary"), share):
                         run.digest("yt_clip", vid, f"{ch['name']}: {title}", url, score=views, cid=cid)
-                    elif yt_list_ok(run, title, e.get("summary"), share):
+                    else:
+                        run.drop("YouTube группа «клипы»: PoE 1 / не про PoE 2", f"{ch['name']}: {title}")
+                elif age_h < 48 and re.search(r"path of exile|\bpoe|пое|wraeclast|exile", title + " " + e.get("summary", ""), re.I):
+                    if yt_list_ok(run, title, e.get("summary"), share):
                         run.digest("yt_list", vid, f"{ch['name']}: {title}", url, score=views, title=title, cid=cid, ok=1)
                     else:
                         run.drop("YouTube из списка: PoE 1 / не про PoE 2", f"{ch['name']}: {title}")
             if age_h <= max_age_h and vid not in videos:
                 videos[vid] = {"c": cid, "n": ch["name"], "t": title, "p": int(pub.timestamp()), "v": views,
-                               "poe2": is_poe2_video(run, title, e.get("summary"), share), "a": 0, "s": 0}
+                               "poe2": (clip_poe2(run, ch, title, e.get("summary"), share) if cid in clip_ids
+                                        else is_poe2_video(run, title, e.get("summary"), share)), "a": 0, "s": 0}
             elif vid in videos:
                 videos[vid]["v"] = max(videos[vid]["v"], views)
             if vid in videos:
                 videos[vid]["k"] = yt_kind(vid, title, e.get("summary"), promo)   # реакция / компиляция — по описанию
+                if cid in clip_ids:       # и ролики, запомненные до 15.12 (флаг "poe_any" появился позже)
+                    videos[vid]["poe2"] = clip_poe2(run, ch, title, e.get("summary"), share)
     # Свежие просмотры — videos.list (1 единица квоты на 50 роликов при любом наборе part, поэтому
     # liveStreamingDetails берём тем же вызовом). Без ключа остаются цифры из RSS, и стрим от ролика не отличить.
     ids = [v for v, d in videos.items() if run.ts - d["p"] <= max_age_h * 3600 + 3600]

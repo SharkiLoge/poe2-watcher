@@ -226,7 +226,7 @@
   },
   "youtube": {
     "clip_group": {
-      "_comment": "Группа «клипы» (FIX_BOT_1512): каналы с \"group\": \"clips\" в channels ниже — нарезчики моментов стримеров. Пуш 🔥 «Клип стреляет», только когда ролик ≥ multiplier × медианы канала на тот же возраст (норма как у 🚀) и ≥ min_views; у канала без истории (меньше history_videos роликов в норме) — ≥ no_history_views за первые no_history_hours ч. Обычные ролики группы в дайджест не идут — одна строка «клипы: N новых…». clips.py эти каналы не проверяет (правило одно). streamers — ники для пуша: «Ник|алиас|алиас» (алиасы кириллицей — по началу слова: Агроморф → Агроморфу).",
+      "_comment": "Группа «клипы» (FIX_BOT_1512): каналы с \"group\": \"clips\" в channels ниже — нарезчики моментов стримеров. Пуш 🔥 «Клип стреляет», только когда ролик ≥ multiplier × медианы канала на тот же возраст (норма как у 🚀) и ≥ min_views; у канала без истории (меньше history_videos роликов в норме) — ≥ no_history_views за первые no_history_hours ч. Обычные ролики группы в дайджест не идут — одна строка «клипы: N новых…». clips.py эти каналы не проверяет (правило одно). \"poe_any\": true у канала — нарезки стримера, который играет только в PoE: всё, кроме явного PoE 1, считается PoE 2. \"streamer\" у канала — нарезки одного стримера: его ник в пуше всегда. streamers — ники для пуша: «Ник|алиас|алиас» (алиасы кириллицей — по началу слова: Агроморф → Агроморфу).",
       "multiplier": 3,
       "min_views": 3000,
       "history_videos": 10,
@@ -450,12 +450,14 @@
       {
         "name": "Quin69 Highlights",
         "id": "UCyv3RtRahU41TOQ4ImvbauQ",
-        "group": "clips"
+        "group": "clips",
+        "streamer": "Quin69"
       },
       {
         "name": "LeSmall Clips",
         "id": "UChQ53YC76yDi6tIdcPcts3w",
-        "group": "clips"
+        "group": "clips",
+        "streamer": "lesmall"
       },
       {
         "name": "Unstoppablebtw",
@@ -524,12 +526,15 @@
       {
         "name": "Madarapoe Highlights",
         "id": "UCZhj307EXOYPHGdvRmMRuPg",
-        "group": "clips"
+        "group": "clips",
+        "streamer": "madarapoe"
       },
       {
         "name": "madarapoe clips",
         "id": "UCMh-nm9y5Xe0RzKLyRaNUjg",
-        "group": "clips"
+        "group": "clips",
+        "streamer": "madarapoe",
+        "poe_any": true
       },
       {
         "name": "madarochka",
@@ -542,17 +547,23 @@
       {
         "name": "poe bota_лучшее",
         "id": "UC_8Snc__m__BwwjN6kTUYiQ",
-        "group": "clips"
+        "group": "clips",
+        "streamer": "pathofexilebota",
+        "poe_any": true
       },
       {
         "name": "Нарезки pathofexilebota",
         "id": "UCi7TfI5rQufouaBH9fo3h9g",
-        "group": "clips"
+        "group": "clips",
+        "streamer": "pathofexilebota",
+        "poe_any": true
       },
       {
         "name": "poe bota клипы",
         "id": "UCGpUA4YlQsgU1XRjdUWk7VQ",
-        "group": "clips"
+        "group": "clips",
+        "streamer": "pathofexilebota",
+        "poe_any": true
       },
       {
         "name": "AGROMORF",

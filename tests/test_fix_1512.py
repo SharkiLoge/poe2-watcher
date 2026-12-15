@@ -107,6 +107,12 @@ class Rule(unittest.TestCase):
         W.clip_check(r, "a3", d, [], None, 7.0)                           # старше 6 ч — нет
         self.assertEqual(len(r.urgent), 1)
 
+    def test_single_streamer_channel_nick(self):
+        r = run_()
+        d = video(r, "UC_8Snc__m__BwwjN6kTUYiQ", "poe bota_лучшее", "ЛОВУШЕЧКА ОКАЗАЛАСЬ ВИЛКОЙ...", 12000, 2.0)
+        W.clip_check(r, "1ROWHYBwX0A", d, [3300] * 10, None, 2.0)
+        self.assertIn("Стример: <b>pathofexilebota</b>", r.urgent[0])
+
     def test_react_link_and_one_push(self):
         r = run_()
         d = video(r, PE, "PoeEnhancer", "Alkaizer ONESHOT boss on NEW CLASS #pathofexile2", 9000, 2.0,
@@ -152,6 +158,14 @@ class Config(unittest.TestCase):
             self.assertIn(cid, g)
         ids = [c["id"] for c in r.cfg["youtube"]["channels"]]
         self.assertEqual(len(ids), len(set(ids)), "канал в списке дважды")
+
+    def test_poe_any(self):
+        r = run_()
+        bota = next(c for c in r.cfg["youtube"]["channels"] if c["id"] == "UC_8Snc__m__BwwjN6kTUYiQ")
+        self.assertTrue(W.clip_poe2(r, bota, "ЛОВУШЕЧКА ОКАЗАЛАСЬ ВИЛКОЙ...", "", 0.4))
+        self.assertFalse(W.clip_poe2(r, bota, "ДАЛИ ОРЕХ ЗА ПОМПУ В Path of Exile 3.30", "", 0.4))   # явный PoE 1
+        poeclipz = next(c for c in r.cfg["youtube"]["channels"] if c["id"] == "UCyGYBCIwpVZYEqhJzTITTBg")
+        self.assertFalse(W.clip_poe2(r, poeclipz, "Hyjal Raid today! Arcane Mage", "", 0.1))      # без флага — как было
 
     def test_clips_module_skips_group(self):
         r = run_()
